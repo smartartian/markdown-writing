@@ -85,6 +85,14 @@ export const tauriAdapter = {
   confirmClose: () => invoke('window_confirm_close'),
   openDocumentWindow: path => invoke('window_open_document', { path }),
 
+  // ---- 文档历史快照 ----
+  saveHistorySnapshot: (docKey, content, savedAt) =>
+    invoke('history_save', { docKey, content, savedAt }),
+  listHistorySnapshots: docKey => invoke('history_list', { docKey }),
+  readHistorySnapshot: (docKey, id) => invoke('history_read', { docKey, id }),
+  deleteHistorySnapshot: (docKey, id) => invoke('history_delete', { docKey, id }),
+  clearHistorySnapshots: docKey => invoke('history_clear', { docKey }),
+
   // ---- 应用图标 ----
   getApplicationIconContentRatio: () => invoke('app_icon_ratio_get'),
   setApplicationIcon: dataUrl => invoke('window_set_app_icon', { dataUrl }),

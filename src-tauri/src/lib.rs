@@ -160,6 +160,12 @@ pub fn run() {
             commands::search::core_status,
             commands::update::update_check,
             commands::update::update_install,
+            commands::history::history_save,
+            commands::history::history_list,
+            commands::history::history_read,
+            commands::history::history_delete,
+            commands::history::history_clear,
+            commands::history::history_summary,
             commands::update::update_relaunch,
         ])
         .build(tauri::generate_context!())

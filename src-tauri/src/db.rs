@@ -153,6 +153,21 @@ impl Db {
         Ok(())
     }
 
+    /// 按前缀列举键值，供文档历史快照这类「一类数据一堆键」的场景使用。
+    pub fn state_list_prefix(&self, prefix: &str) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM app_state WHERE key LIKE ?1 ORDER BY key")?;
+        let pattern = format!(
+            "{}%",
+            prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+        );
+        let rows = stmt.query_map(params![pattern], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect()
+    }
+
     pub fn state_delete(&self, key: &str) -> rusqlite::Result<()> {
         self.conn
             .execute("DELETE FROM app_state WHERE key = ?1", params![key])?;

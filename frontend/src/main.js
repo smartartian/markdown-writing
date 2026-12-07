@@ -59,6 +59,8 @@ import { createSettingsModule, matchesShortcut } from './modules/settings';
 import { createAppPluginRuntime } from './plugin-runtime';
 import { createWorkspaceSaveAdapter, isLegacyWorkspaceSaveError } from './plugin-runtime/workspace-save.js';
 import { isBrowserMode, storage } from './services/document-store';
+import { historyStore } from './services/history-store';
+import { formatSnapshotTime } from './services/history-model';
 import { brandHeroHtml, DEFAULT_LOGO_ID, getLogoUrl } from './ui/brand';
 import { autoResizeTextarea, debounce, escapeHtml, qs } from './ui/dom';
 import { renderSearchResultsHtml, renderSearchSummary } from './ui/search-view.js';
@@ -3755,6 +3757,7 @@ function paletteCommands() {
     command('view.source', t('shortcut.toggleSource.label'), needsEditor(() => toggleSourceMode()), { group: t('palette.groupView'), shortcut: shortcutHint('toggleSource', 'Cmd+/'), keywords: ['source'] }),
     command('view.find', t('shortcut.find.label'), needsEditor(() => openFindReplace()), { group: t('palette.groupView'), shortcut: shortcutHint('find', 'Cmd+F'), keywords: ['find', 'search'] }),
     command('view.replace', t('shortcut.replace.label'), needsEditor(() => openFindReplace({ replace: true })), { group: t('palette.groupView'), shortcut: shortcutHint('replace', 'Cmd+H'), keywords: ['replace'] }),
+    command('view.history', t('main.history'), needsDoc(() => { void openHistoryPanel(); }), { group: t('palette.groupView'), keywords: ['history', 'version', '历史', '版本'] }),
     command('view.settings', t('shortcut.openSettings.label'), () => setWorkspacePanel('settings'), { group: t('palette.groupView'), shortcut: shortcutHint('openSettings', 'Cmd+,'), keywords: ['settings'] }),
 
     // 导出
@@ -3916,6 +3919,219 @@ function openCommandPalette() {
   });
 }
 
+// ============================================================
+// 文档历史快照
+// 每次保存成功后留一份正文；列表按时间倒序，可预览、恢复、删除。
+// ============================================================
+
+let historyPanel = null;
+
+function historyDocKey(doc = state.currentDoc) {
+  return doc?.path || '';
+}
+
+async function rememberHistorySnapshot(markdown) {
+  const docKey = historyDocKey();
+  if (!docKey || !markdown) return;
+  try {
+    await historyStore.save(docKey, markdown);
+  } catch (error) {
+    // 快照失败不该影响保存本身，只在控制台留痕。
+    console.warn('history snapshot failed:', error);
+  }
+}
+
+function closeHistoryPanel() {
+  qs('#history-panel')?.remove();
+  historyPanel = null;
+}
+
+function historyEntryHtml(entry) {
+  const active = historyPanel && historyPanel.selectedId === entry.id;
+  return `
+    <li class="history-item${active ? ' is-active' : ''}" data-history-id="${escapeHtml(entry.id)}" role="option" aria-selected="${active}">
+      <span class="history-item-time">${escapeHtml(formatSnapshotTime(entry.id))}</span>
+      <span class="history-item-meta">${escapeHtml(t('history.words', { count: entry.size }))}</span>
+      <span class="history-item-preview">${escapeHtml(entry.preview || t('history.emptyLine'))}</span>
+      <button class="history-item-delete" type="button" data-history-delete="${escapeHtml(entry.id)}" title="${escapeHtml(t('history.deleteOne'))}" aria-label="${escapeHtml(t('history.deleteOne'))}">
+        <svg data-lucide="x" width="13" height="13" stroke="currentColor" fill="none" stroke-width="1.6"></svg>
+      </button>
+    </li>`;
+}
+
+function renderHistoryPanel() {
+  if (!historyPanel) return;
+  const list = qs('#history-list');
+  if (!list) return;
+  list.innerHTML = historyPanel.entries.length
+    ? historyPanel.entries.map(historyEntryHtml).join('')
+    : `<li class="history-empty">${escapeHtml(t('history.empty'))}</li>`;
+  const preview = qs('#history-preview');
+  if (preview) {
+    preview.textContent = historyPanel.preview?.content || '';
+    preview.dataset.empty = historyPanel.preview ? 'false' : 'true';
+  }
+  const previewMeta = qs('#history-preview-meta');
+  if (previewMeta) {
+    previewMeta.textContent = historyPanel.preview
+      ? `${formatSnapshotTime(historyPanel.preview.id)} · ${t('history.words', { count: historyPanel.preview.size })}`
+      : t('history.pickHint');
+  }
+  const restoreBtn = qs('#history-restore');
+  if (restoreBtn) restoreBtn.disabled = !historyPanel.preview;
+  const clearBtn = qs('#history-clear');
+  if (clearBtn) {
+    clearBtn.disabled = !historyPanel.entries.length;
+    clearBtn.textContent = historyPanel.confirmClear ? t('history.clearConfirm') : t('history.clearAll');
+  }
+  lucideIcons();
+}
+
+async function openHistoryPanel() {
+  if (!state.editorSession) {
+    showAppToast(t('palette.needDocument'));
+    return;
+  }
+  const docKey = historyDocKey();
+  if (!docKey) {
+    showAppToast(t('history.needSaved'));
+    return;
+  }
+  if (qs('#history-panel')) return;
+
+  historyPanel = { docKey, entries: [], selectedId: '', preview: null, confirmClear: false, loading: true };
+  const overlay = document.createElement('div');
+  overlay.id = 'history-panel';
+  overlay.className = 'history-panel';
+  overlay.innerHTML = `
+    <div class="history-dialog" role="dialog" aria-modal="true" aria-label="${escapeHtml(t('history.title'))}">
+      <header class="history-header">
+        <div>
+          <h2 class="history-title">${escapeHtml(t('history.title'))}</h2>
+          <p class="history-subtitle" id="history-subtitle">${escapeHtml(state.currentDoc?.name || '')}</p>
+        </div>
+        <button class="sidebar-icon" type="button" id="history-close" title="${escapeHtml(t('history.close'))}" aria-label="${escapeHtml(t('history.close'))}">
+          <svg data-lucide="x" width="16" height="16" stroke="currentColor" fill="none" stroke-width="1.6"></svg>
+        </button>
+      </header>
+      <div class="history-body">
+        <ul class="history-list" id="history-list" role="listbox"></ul>
+        <div class="history-preview-pane">
+          <div class="history-preview-meta" id="history-preview-meta"></div>
+          <pre class="history-preview" id="history-preview"></pre>
+        </div>
+      </div>
+      <footer class="history-footer">
+        <button class="btn-secondary" type="button" id="history-clear">${escapeHtml(t('history.clearAll'))}</button>
+        <span class="history-footer-spacer"></span>
+        <button class="btn-secondary" type="button" id="history-close-foot">${escapeHtml(t('history.close'))}</button>
+        <button class="btn-primary" type="button" id="history-restore" disabled>${escapeHtml(t('history.restore'))}</button>
+      </footer>
+    </div>`;
+  document.body.appendChild(overlay);
+  renderHistoryPanel();
+
+  overlay.addEventListener('click', event => {
+    if (event.target === overlay) closeHistoryPanel();
+  });
+  qs('#history-close')?.addEventListener('click', closeHistoryPanel);
+  qs('#history-close-foot')?.addEventListener('click', closeHistoryPanel);
+  qs('#history-restore')?.addEventListener('click', () => { void restoreHistorySnapshot(); });
+  qs('#history-clear')?.addEventListener('click', () => { void clearHistorySnapshots(); });
+  qs('#history-list')?.addEventListener('click', event => {
+    const removeBtn = event.target.closest('[data-history-delete]');
+    if (removeBtn) {
+      event.stopPropagation();
+      void deleteHistorySnapshot(removeBtn.dataset.historyDelete);
+      return;
+    }
+    const item = event.target.closest('[data-history-id]');
+    if (item) void selectHistorySnapshot(item.dataset.historyId);
+  });
+  overlay.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeHistoryPanel();
+    }
+  });
+  qs('#history-close')?.focus();
+
+  try {
+    historyPanel.entries = await historyStore.list(docKey);
+  } catch (error) {
+    historyPanel.entries = [];
+    console.error('history list failed:', error);
+  }
+  historyPanel.loading = false;
+  if (!historyPanel) return;
+  if (historyPanel.entries.length) {
+    await selectHistorySnapshot(historyPanel.entries[0].id);
+  } else {
+    renderHistoryPanel();
+  }
+}
+
+async function selectHistorySnapshot(id) {
+  if (!historyPanel) return;
+  historyPanel.selectedId = id;
+  try {
+    historyPanel.preview = await historyStore.read(historyPanel.docKey, id);
+  } catch (error) {
+    historyPanel.preview = null;
+  }
+  renderHistoryPanel();
+}
+
+async function restoreHistorySnapshot() {
+  const snapshot = historyPanel?.preview;
+  if (!snapshot) return;
+  const content = snapshot.content ?? '';
+  state.currentContent = content;
+  state.isDirty = true;
+  closeHistoryPanel();
+  renderEditor();
+  updateTitleDirty();
+  scheduleAutoSave();
+  showAppToast(t('history.restored', { time: formatSnapshotTime(snapshot.id) }));
+}
+
+async function deleteHistorySnapshot(id) {
+  if (!historyPanel) return;
+  await historyStore.remove(historyPanel.docKey, id);
+  historyPanel.entries = historyPanel.entries.filter(entry => entry.id !== id);
+  if (historyPanel.selectedId === id) {
+    historyPanel.selectedId = '';
+    historyPanel.preview = null;
+    const next = historyPanel.entries[0];
+    if (next) {
+      await selectHistorySnapshot(next.id);
+      return;
+    }
+  }
+  renderHistoryPanel();
+}
+
+async function clearHistorySnapshots() {
+  if (!historyPanel) return;
+  if (!historyPanel.confirmClear) {
+    historyPanel.confirmClear = true;
+    renderHistoryPanel();
+    window.setTimeout(() => {
+      if (!historyPanel) return;
+      historyPanel.confirmClear = false;
+      renderHistoryPanel();
+    }, 4000);
+    return;
+  }
+  historyPanel.confirmClear = false;
+  await historyStore.clear(historyPanel.docKey);
+  historyPanel.entries = [];
+  historyPanel.selectedId = '';
+  historyPanel.preview = null;
+  renderHistoryPanel();
+  showAppToast(t('history.cleared'));
+}
+
 function hookEditorEvents() {
   // 左侧导航切换
   document.querySelectorAll('[data-workspace-nav]').forEach(item => {
@@ -4051,7 +4267,7 @@ qs('#sidebar-search-results')?.addEventListener('click', (event) => {
   hookSidebarResize();
 
   // 文档操作
-  qs('#btn-history')?.addEventListener('click', () => safety.openHistory());
+  qs('#btn-history')?.addEventListener('click', () => { void openHistoryPanel(); });
   qs('#btn-delete-doc')?.addEventListener('click', deleteCurrentDocument);
   qs('#btn-conflict-save-copy')?.addEventListener('click', () => {
     void saveCurrentDoc(true);
@@ -4562,6 +4778,7 @@ async function performSave(saveAs = false) {
       if (doc) {
         finishSaveState(doc);
         await safety.clearRecoverySnapshot();
+        void rememberHistorySnapshot(md);
         try { AddRecentFile(doc.path, doc.name); } catch (e) {}
         const dir = doc.path.substring(0, doc.path.lastIndexOf('/'));
         state.docDir = dir;
@@ -4626,6 +4843,7 @@ async function performSave(saveAs = false) {
     }
     if (!state.isDirty) markModelPersisted();
     await safety.clearRecoverySnapshot();
+    void rememberHistorySnapshot(md);
     updateTitleDirty();
   } catch (e) {
     if (isExternalModificationError(e)) {
