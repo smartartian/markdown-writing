@@ -58,7 +58,7 @@ import { isBrowserMode, storage } from './services/document-store';
 import { brandHeroHtml, DEFAULT_LOGO_ID, getLogoUrl } from './ui/brand';
 import { autoResizeTextarea, debounce, escapeHtml, qs } from './ui/dom';
 import { renderSearchResultsHtml, renderSearchSummary } from './ui/search-view.js';
-import { findTextMatches, replaceAllText, replaceTextRange } from './ui/editor/find-replace';
+import { findTextMatches, isValidRegex, replaceAllText, replacementText, replaceTextRange } from './ui/editor/find-replace';
 import { renderIcons as lucideIcons } from './ui/icons';
 import { createSplitter } from './ui/splitter';
 import {
@@ -3038,6 +3038,8 @@ function ensureFindReplacePanel() {
     <section class="find-replace-panel" id="find-replace-panel" aria-label="${t('find.query')} / ${t('find.replace')}">
       <div class="find-replace-row">
         <button class="find-replace-case" type="button" data-find-case title="${t('find.case')}" aria-pressed="false">Aa</button>
+        <button class="find-replace-case" type="button" data-find-word title="${t('find.wholeWord')}" aria-pressed="false">ab</button>
+        <button class="find-replace-case" type="button" data-find-regex title="${t('find.regex')}" aria-pressed="false">.*</button>
         <input class="find-replace-input" data-find-query type="text" placeholder="${t('find.query')}" autocomplete="off" spellcheck="false">
         <span class="find-replace-count" data-find-count>0 / 0</span>
         <button class="find-replace-icon" type="button" data-find-prev title="${t('find.previous')}" aria-label="${t('find.previous')}">
@@ -3079,6 +3081,18 @@ function ensureFindReplacePanel() {
     if (event.target.closest('[data-find-case]')) {
       if (!findReplaceSession) return;
       findReplaceSession.caseSensitive = !findReplaceSession.caseSensitive;
+      refreshFindReplaceMatches({ resetIndex: true });
+      return;
+    }
+    if (event.target.closest('[data-find-word]')) {
+      if (!findReplaceSession) return;
+      findReplaceSession.wholeWord = !findReplaceSession.wholeWord;
+      refreshFindReplaceMatches({ resetIndex: true });
+      return;
+    }
+    if (event.target.closest('[data-find-regex]')) {
+      if (!findReplaceSession) return;
+      findReplaceSession.regex = !findReplaceSession.regex;
       refreshFindReplaceMatches({ resetIndex: true });
       return;
     }
@@ -3130,6 +3144,8 @@ function openFindReplace({ replace = false } = {}) {
       query: '',
       replacement: '',
       caseSensitive: false,
+      wholeWord: false,
+      regex: false,
       matches: [],
       index: 0,
       replaceMode: replace,
@@ -3165,18 +3181,19 @@ function closeFindReplace({ restoreFocus = true } = {}) {
 
 function refreshFindReplaceMatches({ resetIndex = false } = {}) {
   if (!findReplaceSession) return;
-  const { query, caseSensitive } = findReplaceSession;
+  const { query, caseSensitive, wholeWord, regex } = findReplaceSession;
+  const options = { caseSensitive, wholeWord, regex };
   const matches = [];
 
   if (query) {
     if (state.sourceMode) {
       const source = qs('#editor-source');
-      for (const match of findTextMatches(source?.value || '', query, { caseSensitive })) {
+      for (const match of findTextMatches(source?.value || '', query, options)) {
         matches.push({ ...match, kind: 'source' });
       }
     } else if (state.editorSession?.document) {
       for (const block of state.editorSession.document.blocks) {
-        for (const match of findTextMatches(block.raw, query, { caseSensitive })) {
+        for (const match of findTextMatches(block.raw, query, options)) {
           matches.push({ ...match, kind: 'block', blockId: block.id });
         }
       }
@@ -3194,12 +3211,22 @@ function updateFindReplaceUi() {
   const panel = qs('#find-replace-panel');
   if (!panel || !findReplaceSession) return;
   const count = panel.querySelector('[data-find-count]');
-  const caseButton = panel.querySelector('[data-find-case]');
+  const queryInput = panel.querySelector('[data-find-query]');
+  const regexBroken = findReplaceSession.regex && !isValidRegex(findReplaceSession.query);
   const hasMatches = findReplaceSession.matches.length > 0;
   const position = hasMatches ? findReplaceSession.index + 1 : 0;
-  if (count) count.textContent = `${position} / ${findReplaceSession.matches.length}`;
-  caseButton?.classList.toggle('active', findReplaceSession.caseSensitive);
-  caseButton?.setAttribute('aria-pressed', String(findReplaceSession.caseSensitive));
+  if (count) {
+    count.textContent = regexBroken
+      ? t('find.invalidRegex')
+      : `${position} / ${findReplaceSession.matches.length}`;
+    count.classList.toggle('is-error', regexBroken);
+  }
+  queryInput?.classList.toggle('is-error', regexBroken);
+  for (const [selector, key] of [['[data-find-case]', 'caseSensitive'], ['[data-find-word]', 'wholeWord'], ['[data-find-regex]', 'regex']]) {
+    const button = panel.querySelector(selector);
+    button?.classList.toggle('active', Boolean(findReplaceSession[key]));
+    button?.setAttribute('aria-pressed', String(Boolean(findReplaceSession[key])));
+  }
   panel.querySelectorAll('[data-find-prev], [data-find-next], [data-find-replace], [data-find-replace-all]')
     .forEach(button => { button.disabled = !hasMatches; });
 }
@@ -3312,7 +3339,7 @@ function replaceCurrentFindMatch() {
   const nextRaw = replaceTextRange(block.raw, match, replacement);
   const transaction = session.createTransaction({ source: 'find-replace' }).replace(block.id, nextRaw);
   const result = session.apply(transaction);
-  const caret = match.start + replacement.length;
+  const caret = match.start + replacementText(match, replacement).length;
   session.selection = createSelection(
     createPosition(block.id, caret),
     createPosition(block.id, caret),
@@ -3335,13 +3362,13 @@ function replaceCurrentFindMatch() {
 function replaceAllFindMatches() {
   if (!findReplaceSession) return;
   refreshFindReplaceMatches();
-  const { query, replacement, caseSensitive, matches } = findReplaceSession;
+  const { query, replacement, caseSensitive, wholeWord, regex, matches } = findReplaceSession;
   if (!query || !matches.length) return;
 
   if (state.sourceMode) {
     const source = qs('#editor-source');
     if (!source) return;
-    const result = replaceAllText(source.value, query, replacement, { caseSensitive });
+    const result = replaceAllText(source.value, query, replacement, { caseSensitive, wholeWord, regex });
     if (!result.count) return;
     source.value = result.text;
     state.currentContent = source.value;

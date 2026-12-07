@@ -6152,6 +6152,22 @@ html[data-reduced-motion='true'] *::after {
   background: #edf3ff;
 }
 
+/* 词匹配用的是 ab 而不是图标，字距收一点才不至于挤成一坨 */
+.find-replace-case[data-find-word] {
+  letter-spacing: 0.02em;
+  font-weight: 700;
+}
+
+.find-replace-input.is-error {
+  border-color: #e08b8b;
+  background: #fff6f6;
+}
+
+.find-replace-count.is-error {
+  min-width: 64px;
+  color: #b93b3b;
+}
+
 .find-replace-icon {
   width: 34px;
   display: inline-flex;
