@@ -531,6 +531,8 @@ function hookBlockEvents() {
   container.addEventListener('click', onContainerClick);
   container.removeEventListener('copy', onEditorCopy);
   container.addEventListener('copy', onEditorCopy);
+  container.removeEventListener('cut', onEditorCut);
+  container.addEventListener('cut', onEditorCut);
 }
 
 /* ============================================================
@@ -546,22 +548,30 @@ function blockOfNode(node) {
   return el?.closest?.('.block') || null;
 }
 
-function onEditorCopy(event) {
-  if (!event.clipboardData) return;
+/** 选区跨了几块：返回块区间和原始 DOM range，单块/无选区返回 null。 */
+function selectionBlockSpan() {
   const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0);
   const startBlock = blockOfNode(range.startContainer);
   const endBlock = blockOfNode(range.endContainer);
-  // 单块内的复制交给浏览器，正常的内联格式和富文本粘贴都靠它
-  if (!startBlock || !endBlock || startBlock === endBlock) return;
-
-  const container = qs('#block-editor');
-  const blocks = [...(container?.querySelectorAll('.block') || [])];
+  // 单块内的操作交给浏览器，行内格式和富文本粘贴都靠原生
+  if (!startBlock || !endBlock || startBlock === endBlock) return null;
+  const blocks = [...(qs('#block-editor')?.querySelectorAll('.block') || [])];
   const from = blocks.indexOf(startBlock);
   const to = blocks.indexOf(endBlock);
-  if (from < 0 || to < 0 || to < from) return;
+  if (from < 0 || to < 0 || to < from) return null;
+  return { range, blocks, from, to, startBlock, endBlock };
+}
 
+/** 代码块和表格切一半就不是合法 Markdown 了，边界落在里面时整块丢。 */
+function isAtomicBlock(element) {
+  return element?.dataset.blockType === 'code' || element?.dataset.blockType === 'table';
+}
+
+/** 把选区按块拼成 Markdown：整块用块源码，首尾被切开的取选中片段。 */
+function collectSelectionMarkdown(span) {
+  const { range, blocks, from, to } = span;
   const parts = [];
   for (let index = from; index <= to; index += 1) {
     const block = blocks[index];
@@ -589,10 +599,122 @@ function onEditorCopy(event) {
     const coversWholeBlock = text === rendered.textContent.replace(/\u200B/g, '').trim();
     parts.push(coversWholeBlock && raw ? raw : text);
   }
+  return parts.join('\n\n');
+}
 
-  if (!parts.length) return;
+function onEditorCopy(event) {
+  if (!event.clipboardData) return;
+  const span = selectionBlockSpan();
+  if (!span) return;
+  const markdown = collectSelectionMarkdown(span);
+  if (!markdown) return;
   event.preventDefault();
-  event.clipboardData.setData('text/plain', parts.join('\n\n'));
+  event.clipboardData.setData('text/plain', markdown);
+}
+
+function onEditorCut(event) {
+  if (!event.clipboardData) return;
+  const span = selectionBlockSpan();
+  if (!span) return;
+  const markdown = collectSelectionMarkdown(span);
+  if (!markdown) return;
+  // 先占住剪贴板，再改模型：cut 默认行为只会删掉当前可编辑块里那一段
+  event.preventDefault();
+  event.clipboardData.setData('text/plain', markdown);
+  void deleteAcrossBlocks();
+}
+
+/**
+ * 跨块删除：首块留选区之前的部分，尾块留选区之后的部分，中间整块删掉，
+ * 全部塞进一个事务（撤销一步就回来了）。
+ */
+async function deleteAcrossBlocks() {
+  const span = selectionBlockSpan();
+  if (!span) return false;
+  const session = state.editorSession;
+  if (!session?.document) return false;
+  const { range, blocks, from, to, startBlock, endBlock } = span;
+
+  const startId = startBlock.dataset.blockId;
+  const endId = endBlock.dataset.blockId;
+  const startRendered = startBlock.querySelector('.block-rendered');
+  const endRendered = endBlock.querySelector('.block-rendered');
+  if (!startId || !endId || !startRendered || !endRendered) return false;
+
+  const prefix = isAtomicBlock(startBlock)
+    ? ''
+    : await blockFragmentMarkdown(startRendered, 'start', { node: range.startContainer, offset: range.startOffset });
+  const suffix = isAtomicBlock(endBlock)
+    ? ''
+    : await blockFragmentMarkdown(endRendered, { node: range.endContainer, offset: range.endOffset }, 'end');
+
+  const keepFirst = Boolean(prefix.trim());
+  const keepLast = Boolean(suffix.trim());
+
+  const transaction = session.createTransaction({ source: 'delete' });
+  if (keepFirst) transaction.replace(startId, prefix);
+  if (keepLast) transaction.replace(endId, suffix);
+
+  // 至少留一块承接光标：整段都被选中时，首块清空留下
+  const keepsAtLeastOne = keepFirst || keepLast;
+  if (!keepsAtLeastOne) transaction.replace(startId, '');
+  for (let index = from; index <= to; index += 1) {
+    const id = blocks[index].dataset.blockId;
+    if (keepFirst && id === startId) continue;
+    if (keepLast && id === endId) continue;
+    if (!keepsAtLeastOne && id === startId) continue;
+    transaction.remove(id);
+  }
+
+  const result = session.apply(transaction);
+  state.currentContent = serializeDocument(result.document);
+  // 光标落点：留着前缀就回首块，只剩后缀就落到尾块
+  const caretBlockId = keepFirst || !keepLast ? startId : endId;
+  state.selection = createSelection(createPosition(caretBlockId, 0), createPosition(caretBlockId, 0));
+  session.selection = state.selection;
+  syncIncrementalBlocks(result.changedBlockIds);
+  updateWordCount();
+  updateTitleDirty();
+  scheduleAutoSave();
+
+  // activateBlock 会把光标放到块尾：前缀块尾 = 删掉那段的起点；
+  // 只剩后缀时尾块整块还在，光标放到块首更贴近直觉。
+  const target = qs(`#block-editor [data-block-id="${caretBlockId}"]`);
+  const index = target ? Number(target.dataset.blockIndex) : -1;
+  if (Number.isInteger(index) && index >= 0) {
+    activateBlock(index);
+    if (!keepFirst && keepLast) {
+      const rendered = target.querySelector('.block-rendered');
+      if (rendered) {
+        const range = document.createRange();
+        range.setStart(rendered, 0);
+        range.collapse(true);
+        const domSelection = window.getSelection();
+        domSelection.removeAllRanges();
+        domSelection.addRange(range);
+      }
+    }
+  }
+  return true;
+}
+
+/** 取一个块里指定区间的 Markdown；边界用 'start'/'end' 表示块的起止。 */
+async function blockFragmentMarkdown(rendered, startPoint, endPoint) {
+  const fragmentRange = document.createRange();
+  if (startPoint === 'start') fragmentRange.setStart(rendered, 0);
+  else fragmentRange.setStart(startPoint.node, startPoint.offset);
+  if (endPoint === 'end') fragmentRange.setEnd(rendered, rendered.childNodes.length);
+  else fragmentRange.setEnd(endPoint.node, endPoint.offset);
+  if (fragmentRange.collapsed) return '';
+
+  const holder = document.createElement('div');
+  holder.appendChild(fragmentRange.cloneContents());
+  holder.querySelectorAll('.block-source').forEach(node => node.remove());
+  // 只剩空白或者只剩图片/分隔线的时候也要保留（纯文本判断会把它当成空）
+  if (!holder.textContent.trim() && !holder.querySelector('img, hr')) return '';
+
+  const markdown = await htmlToMarkdown(holder.innerHTML);
+  return (markdown || '').replace(/\u200B/g, '').trim();
 }
 
 function onBlockClick(e) {
@@ -1190,6 +1312,15 @@ function handleRenderedBlockKeydown(event) {
     || (isCommand && key === 'y' && !event.altKey)) {
     event.preventDefault();
     redoEditor();
+    return;
+  }
+  // 跨块选区上按删除：浏览器只会删当前 contenteditable 里那一段，
+  // 中间的块原样留着。这里整段按块算，一次事务改完。
+  if (!isCommand && !event.altKey
+    && (event.key === 'Backspace' || event.key === 'Delete')
+    && selectionBlockSpan()) {
+    event.preventDefault();
+    void deleteAcrossBlocks();
     return;
   }
   // 表格：光标在单元格里时，方向键/回车/Tab 归表格自己管，
