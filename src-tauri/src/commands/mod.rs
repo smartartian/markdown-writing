@@ -1,5 +1,6 @@
 pub mod app;
 pub mod document;
+pub mod icon;
 pub mod image;
 pub mod plugin;
 pub mod recent;

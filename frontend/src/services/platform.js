@@ -10,6 +10,9 @@ export const isWails =
   !isTauri && typeof window !== 'undefined' && Boolean(window.go && window.go.main);
 export const platformName = isTauri ? 'tauri' : isWails ? 'wails' : 'browser';
 
+/** 宿主显示名（设置页插件面板里的 Host 一栏）。 */
+export const hostLabel = isTauri ? 'Tauri' : isWails ? 'Wails' : 'Browser';
+
 let wailsRuntime = null;
 async function loadWailsRuntime() {
   if (!wailsRuntime) {

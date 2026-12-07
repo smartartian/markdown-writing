@@ -1,7 +1,7 @@
 import './style.css';
 
 import { version as APP_VERSION } from '../package.json';
-import { onBeforeClose, onEvent, onFileDrop, openExternal } from './services/platform.js';
+import { hostLabel, onBeforeClose, onEvent, onFileDrop, openExternal } from './services/platform.js';
 import { bootstrapApplication } from './app/bootstrap';
 import { hasExternalConflict, isExternalModificationError, syncDirtyState } from './core/dirty-state.js';
 import { state } from './core/state';
@@ -259,7 +259,7 @@ const markdownRenderer = createMarkdownRenderer({ sanitize: sanitizeHtml });
 const markdownAssetResolver = createMarkdownAssetResolver({
   getContext: () => {
     const documentPath = state.currentDoc?.path;
-    if (storage.name !== 'wails' || typeof NativeReadImageAsset !== 'function' || !documentPath) {
+    if (storage.name === 'browser' || typeof NativeReadImageAsset !== 'function' || !documentPath) {
       return null;
     }
     return {
@@ -4226,7 +4226,7 @@ async function savePluginPreferences(preferences) {
 
 pluginRuntime = createAppPluginRuntime({
   appVersion: APP_VERSION,
-  hostName: storage.name === 'wails' ? 'Wails' : 'Browser',
+  hostName: hostLabel,
   hostService: {
     name: storage.name,
     appVersion: APP_VERSION,

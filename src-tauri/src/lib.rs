@@ -133,6 +133,8 @@ pub fn run() {
             commands::document::document_save_export,
             commands::image::image_write,
             commands::image::image_read,
+            commands::icon::app_icon_ratio_get,
+            commands::icon::window_set_app_icon,
             commands::theme::theme_dir_get,
             commands::theme::theme_list,
             commands::theme::theme_save,

@@ -1,3 +1,11 @@
 fn main() {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "macos" {
+        cc::Build::new()
+            .file("native/icon.m")
+            .flag("-fobjc-arc")
+            .compile("primemark_icon");
+        println!("cargo:rustc-link-lib=framework=Cocoa");
+    }
     tauri_build::build()
 }

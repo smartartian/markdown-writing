@@ -22,6 +22,7 @@ import {
   LOGO_TILE_CORNER_RATIO,
   normalizeApplicationIconContentRatio,
 } from '../ui/brand.js';
+import { hostLabel } from '../services/platform.js';
 
 const FONT_FAMILIES = [
   { labelKey: 'font.lxgw', value: "'LXGW WenKai', 'PingFang SC', 'Songti SC', serif" },
@@ -489,7 +490,7 @@ export function createSettingsModule({
   function resolveApplicationIconContentRatio() {
     if (!applicationIconContentRatioPromise) {
       applicationIconContentRatioPromise = (async () => {
-        if (storage.name !== 'wails' || typeof storage.getApplicationIconContentRatio !== 'function') {
+        if (storage.name === 'browser' || typeof storage.getApplicationIconContentRatio !== 'function') {
           return APPLICATION_ICON_CONTENT_RATIO;
         }
         try {
@@ -576,7 +577,7 @@ export function createSettingsModule({
         .catch(() => {});
     }
     if (appliedLogoID === logo.id) return;
-    if (storage.name !== 'wails' || typeof storage.setApplicationIcon !== 'function') return;
+    if (storage.name === 'browser' || typeof storage.setApplicationIcon !== 'function') return;
     const requestID = ++applicationIconRequestID;
     void logoApplicationIconDataUrl(logo.id)
       .then(async dataURL => {
@@ -1113,7 +1114,7 @@ export function createSettingsModule({
     const eventController = new AbortController();
     const pluginPanel = createPluginStatusPanel({
       runtime: pluginRuntime,
-      hostName: storage.name === 'wails' ? 'Wails' : 'Browser',
+      hostName: hostLabel,
       t,
     });
     await pluginPanel.refresh();
