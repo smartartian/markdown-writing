@@ -153,6 +153,7 @@ pub fn run() {
             commands::window::window_size_remember,
             commands::window::window_set_pending_changes,
             commands::window::window_confirm_close,
+            commands::window::window_open_document,
             commands::search::search_sync,
             commands::search::search_query,
             commands::search::document_outline,

@@ -2224,6 +2224,16 @@ function renderHome() {
   qs('#home-recent-list')?.addEventListener('click', async event => {
     const item = event.target.closest('.home-recent-item');
     if (!item) return;
+    // Cmd/Ctrl + 单击：在独立窗口里打开，首页保持不动
+    if ((event.metaKey || event.ctrlKey) && typeof storage.openDocumentWindow === 'function') {
+      event.preventDefault();
+      try {
+        await storage.openDocumentWindow(item.dataset.path);
+      } catch (error) {
+        showAppToast(t('fileTree.openWindowFailed', { message: error?.message || String(error) }), { error: true });
+      }
+      return;
+    }
     await openRecentFile(item.dataset.path, item);
   });
 
@@ -4223,6 +4233,9 @@ async function init() {
     await onBeforeClose(async () => {
       await saveCurrentDoc(false);
       if (!state.isDirty) {
+        // 正常关闭就把本窗口的快照清掉，否则下次开到同一个 doc-N 窗口
+        // 会冒出一份早已过期、内容还可能是另一篇文档的「恢复提示」。
+        await safety.clearRecoverySnapshot();
         await ConfirmClose();
       } else {
         await safety.showAlert(t('main.closeSaveFailed'));
@@ -4308,7 +4321,29 @@ async function init() {
   try { lastState = await restoreAppState(); } catch (e) {}
   if (lastState?.docDir) state.docDir = lastState.docDir;
   restorePanelWidths(lastState);
+
+  // 每篇文档一个窗口：后台创建窗口时把文件路径写进 ?doc=，
+  // 有这个参数就直接进编辑器，不经过首页。
+  const launchPath = readLaunchDocumentPath();
+  if (launchPath) {
+    try {
+      if (await openDocumentByPath(launchPath)) return;
+    } catch (error) {
+      // 文件被删或没权限：退回首页，别让窗口白屏
+      console.error('打开启动文档失败:', error);
+    }
+  }
   await renderHome();
+}
+
+/** 窗口启动参数：`?doc=<path>`，由 Rust 侧 window_open_document 写入。 */
+function readLaunchDocumentPath() {
+  try {
+    const value = new URLSearchParams(window.location.search).get('doc');
+    return value ? value.trim() : '';
+  } catch (error) {
+    return '';
+  }
 }
 
 // ============================================================

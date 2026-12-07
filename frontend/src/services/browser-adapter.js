@@ -521,4 +521,6 @@ export const browserAdapter = {
   // 浏览器预览没有原生窗口，尺寸记忆交给浏览器自己处理。
   rememberWindowSize: async () => null,
   confirmClose: async () => {},
+  // 浏览器预览没有多窗口：返回 false 让调用方退回「在当前视图打开」。
+  openDocumentWindow: async () => false,
 };

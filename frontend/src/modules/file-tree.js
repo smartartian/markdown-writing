@@ -156,6 +156,7 @@ export function createFileTreeModule({
       ].join('')
       : [
         contextMenuButton('open', 'file-text', t('fileTree.context.open')),
+        contextMenuButton('open-window', 'app-window', t('fileTree.context.openInWindow')),
         contextMenuButton('rename', 'text-cursor-input', t('fileTree.context.rename')),
         contextMenuButton('reveal', 'folder-search-2', t('fileTree.context.reveal')),
         contextMenuButton('delete', 'trash-2', t('fileTree.context.delete'), true),
@@ -170,6 +171,22 @@ export function createFileTreeModule({
     const top = Math.min(event.clientY, window.innerHeight - rect.height - margin);
     contextMenuElement.style.left = `${Math.max(margin, left)}px`;
     contextMenuElement.style.top = `${Math.max(margin, top)}px`;
+  }
+
+  /**
+   * 在独立窗口里打开一篇文档。主窗口保持原样，
+   * 两篇文档互不影响（各自一份脏标记、各自的关闭确认）。
+   */
+  async function openInNewWindow(path) {
+    if (!path) return false;
+    if (typeof storage.openDocumentWindow !== 'function') return false;
+    try {
+      const result = await storage.openDocumentWindow(path);
+      return Boolean(result);
+    } catch (error) {
+      await showAlert(t('fileTree.openWindowFailed', { message: error?.message || String(error) }));
+      return false;
+    }
   }
 
   async function revealDocument(path) {
@@ -520,6 +537,10 @@ export function createFileTreeModule({
       }
       return;
     }
+    if (action === 'open-window') {
+      await openInNewWindow(path);
+      return;
+    }
     if (action === 'rename') {
       await renameFile(path);
       return;
@@ -593,6 +614,14 @@ export function createFileTreeModule({
 
     const path = element.dataset.path;
     const doc = findDocByPath(state.docTree, path);
+
+    // Cmd/Ctrl + 单击：不切走当前文档，直接开一扇新窗口
+    if ((event.metaKey || event.ctrlKey) && typeof storage.openDocumentWindow === 'function') {
+      event.preventDefault();
+      await openInNewWindow(path);
+      return;
+    }
+
     if (
       doc
       && element.classList.contains('active')

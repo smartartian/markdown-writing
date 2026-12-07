@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Prime Mark 主窗口所需的最小权限集。","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-set-title","core:event:default","dialog:default","fs:default","opener:default"]}}
+{"default":{"identifier":"default","description":"Prime Mark 各窗口所需的最小权限集：主窗口，以及每篇文档一个的 doc-N 窗口。","local":true,"windows":["main","doc-*"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-set-title","core:event:default","dialog:default","fs:default","opener:default"]}}

@@ -83,6 +83,7 @@ export const tauriAdapter = {
   rememberWindowSize: () => invoke('window_size_remember'),
   setPendingChanges: (count, summary) => invoke('window_set_pending_changes', { count, summary }),
   confirmClose: () => invoke('window_confirm_close'),
+  openDocumentWindow: path => invoke('window_open_document', { path }),
 
   // ---- 应用图标 ----
   getApplicationIconContentRatio: () => invoke('app_icon_ratio_get'),
