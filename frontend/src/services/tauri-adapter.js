@@ -1,0 +1,95 @@
+/**
+ * Tauri 版存储/文件适配器。
+ *
+ * 命令名遵循 `<域>_<动作>` 约定（见 src-tauri/src/commands）。参数一律传对象，
+ * 与 Rust 侧的具名参数一一对应；尚未迁移的命令在调用时直接报出明确错误，
+ * 便于在真机上逐项确认“哪些后端已经接上”。
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+
+const pending = name => () =>
+  Promise.reject(new Error(`命令 ${name} 尚未迁移到 Tauri 后端`));
+
+/** 尚未迁移的命令集中登记，迁移完成后从这里逐条删除。 */
+const notYet = {
+  searchDocuments: 'search_query',
+  getApplicationIconContentRatio: 'app_icon_ratio_get',
+  setApplicationIcon: 'window_set_app_icon',
+};
+
+export const tauriAdapter = {
+  name: 'tauri',
+
+  // ---- 应用 / 设置 / 最近文件 ----
+  getAppState: () => invoke('app_state_get'),
+  saveAppState: state => invoke('app_state_save', { state }),
+  getAppVersion: () => invoke('app_version_get'),
+  getAppInfo: () => invoke('app_info_get'),
+  loadAppSettings: () => invoke('settings_get_all'),
+  saveAppSetting: (key, value) => invoke('settings_set', { key, value }),
+  addRecentFile: (path, name) => invoke('recent_add', { path, name }),
+  listRecentFiles: (limit = 20) => invoke('recent_list', { limit }),
+  removeRecentFile: path => invoke('recent_remove', { path }),
+  openRecentDocument: path => invoke('recent_open', { path }),
+
+  // ---- 工作区 ----
+  selectDocumentDir: () => invoke('workspace_pick_directory'),
+  setDocumentRoot: dir => invoke('workspace_set_root', { dir }),
+  getDocumentRoot: () => invoke('workspace_root_get'),
+  openDocumentFile: () => invoke('document_open_dialog'),
+  acceptDroppedDocument: path => invoke('document_accept_drop', { path }),
+
+  // ---- 文档读写 ----
+  listDocuments: dir => invoke('document_list', { dir }),
+  listDocumentTree: dir => invoke('document_tree', { dir }),
+  readDocument: path => invoke('document_read', { path }),
+  writeDocument: (path, content) => invoke('document_write', { path, content }),
+  writeDocumentIfUnchanged: (path, expectedContent, content) =>
+    invoke('document_write_if_unchanged', { path, expectedContent, content }),
+  createDocument: (dir, title) => invoke('document_create', { dir, title }),
+  deleteDocument: path => invoke('document_delete', { path }),
+  renameDocument: (path, newName) => invoke('document_rename', { oldPath: path, newName }),
+  revealDocument: path => invoke('document_reveal', { path }),
+  saveDocumentAs: (content, avoidPath = '') =>
+    invoke('document_save_as', { content, avoidPath: avoidPath || null }),
+  saveExportFile: (defaultName, content, encoding) =>
+    invoke('document_save_export', { defaultName, content, encoding }),
+
+  // ---- 回收站 ----
+  listRecycleBin: (limit = 100) => invoke('document_recycle_list', { limit }),
+  restoreRecycleItem: id => invoke('document_recycle_restore', { id }),
+  purgeRecycleItem: id => invoke('document_recycle_purge', { id }),
+
+  // ---- 图片资源 ----
+  writeImageAsset: (documentPath, imageDir, fileName, encoded) =>
+    invoke('image_write', { documentPath, imageDir, fileName, encoded }),
+  readImageAsset: (documentPath, imageDir, source) =>
+    invoke('image_read', { documentPath, imageDir, source }),
+
+  // ---- 主题 / 插件 ----
+  getThemesDirectory: () => invoke('theme_dir_get'),
+  listUserThemes: () => invoke('theme_list'),
+  saveUserTheme: (id, content) => invoke('theme_save', { id, content }),
+  deleteUserTheme: id => invoke('theme_delete', { id }),
+  revealThemesDirectory: () => invoke('theme_reveal'),
+  getUserPluginsDirectory: () => invoke('plugin_dir_get'),
+  listUserPlugins: () => invoke('plugin_list'),
+  saveUserPlugin: (id, content) => invoke('plugin_save', { id, content }),
+  deleteUserPlugin: id => invoke('plugin_delete', { id }),
+  revealUserPluginsDirectory: () => invoke('plugin_reveal'),
+
+  // ---- 恢复快照 / 窗口 ----
+  saveRecoveryState: payload => invoke('recovery_save', { payload }),
+  loadRecoveryState: () => invoke('recovery_load'),
+  clearRecoveryState: () => invoke('recovery_clear'),
+  getWindowSize: () => invoke('window_size_get'),
+  rememberWindowSize: () => invoke('window_size_remember'),
+  setPendingChanges: (count, summary) => invoke('window_set_pending_changes', { count, summary }),
+  confirmClose: () => invoke('window_confirm_close'),
+
+  // ---- 待迁移 ----
+  ...Object.fromEntries(Object.entries(notYet).map(([key, command]) => [key, pending(command)])),
+
+  acceptBrowserDroppedDocument: async () => null,
+};

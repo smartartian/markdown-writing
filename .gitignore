@@ -11,3 +11,4 @@ md-editor-desktop
 .pnpm-store
 core/target
 .trae-html-share-packages
+src-tauri/target/

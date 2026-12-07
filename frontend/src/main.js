@@ -1,7 +1,7 @@
 import './style.css';
 
 import { version as APP_VERSION } from '../package.json';
-import { BrowserOpenURL, EventsOn, OnFileDrop, OnFileDropOff } from '../wailsjs/runtime/runtime';
+import { onBeforeClose, onEvent, onFileDrop, openExternal } from './services/platform.js';
 import { bootstrapApplication } from './app/bootstrap';
 import { hasExternalConflict, isExternalModificationError, syncDirtyState } from './core/dirty-state.js';
 import { state } from './core/state';
@@ -3958,13 +3958,15 @@ async function handleTreeDocumentDeleted(path) {
 // ============================================================
 // 应用启动
 // ============================================================
+let fileDropCleanup = null;
+
 async function init() {
   $app = document.querySelector('#app');
   markdownAssetResolver.start();
 
   // 关闭守卫必须在恢复流程之前注册，否则恢复文档后提前返回会导致应用无法关闭。
   try {
-    EventsOn('app:before-close', async () => {
+    await onBeforeClose(async () => {
       await saveCurrentDoc(false);
       if (!state.isDirty) {
         await ConfirmClose();
@@ -3976,9 +3978,9 @@ async function init() {
 
   if (!isBrowserMode()) {
     try {
-      OnFileDrop((_x, _y, paths) => {
+      fileDropCleanup = await onFileDrop(paths => {
         void openDroppedFiles(paths);
-      }, true);
+      });
     } catch (error) {
       console.warn('Native file drop is unavailable:', error);
     }
@@ -4000,8 +4002,8 @@ async function init() {
   state.docs = [];
 
   // 菜单栏保存事件监听（Wails 开发模式热重载时可能失败）
-  try { EventsOn('menu:save', () => { saveCurrentDoc(false); }); } catch (e) {}
-  try { EventsOn('menu:saveas', () => { saveCurrentDoc(true); }); } catch (e) {}
+  try { await onEvent('menu:save', () => { saveCurrentDoc(false); }); } catch (e) {}
+  try { await onEvent('menu:saveas', () => { saveCurrentDoc(true); }); } catch (e) {}
 
   window.addEventListener('beforeunload', (event) => {
     if (!state.isDirty) return;
@@ -4177,7 +4179,7 @@ const settingsModule = createSettingsModule({
   appVersion: APP_VERSION,
   appRepo: APP_REPO,
   checkForUpdate,
-  openExternal: isBrowserMode() ? null : url => BrowserOpenURL(url),
+  openExternal: isBrowserMode() ? null : url => openExternal(url),
   qs,
   getApp: () => $app,
   lucideIcons,
@@ -4364,7 +4366,7 @@ if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('inpu
 const application = bootstrapApplication({ init });
 application.onDispose(() => {
   if (!isBrowserMode()) {
-    try { OnFileDropOff(); } catch (error) {}
+    try { fileDropCleanup?.(); } catch (error) {}
   }
   markdownAssetResolver.stop();
   void pluginRuntime.dispose();
