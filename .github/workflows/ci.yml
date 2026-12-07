@@ -40,20 +40,15 @@ jobs:
         run: cargo build --release --manifest-path core/Cargo.toml
 
   tauri:
-    runs-on: ubuntu-latest
+    # 只发 macOS arm64，所以编译门禁也放在 macOS 上跑：Linux 侧要额外背一套
+    # WebKit/GTK 依赖，且 `native/icon.m` 的 ObjC 桥只有 macOS 能编。
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      # Tauri 的 Linux 依赖，只为让 cargo check 能编过 WebKit/GTK 相关 crate。
-      - name: Install Tauri system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
-            patchelf libssl-dev build-essential curl wget file
       - run: npm ci
         working-directory: frontend
       - run: npm run build
