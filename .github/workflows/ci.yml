@@ -42,7 +42,7 @@ jobs:
   tauri:
     # 只发 macOS arm64，所以编译门禁也放在 macOS 上跑：Linux 侧要额外背一套
     # WebKit/GTK 依赖，且 `native/icon.m` 的 ObjC 桥只有 macOS 能编。
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
