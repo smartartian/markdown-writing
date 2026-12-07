@@ -53,6 +53,8 @@ Wails 和 Tauri 都只是 WebView 宿主，外壳层没有代差；真正的差�
 - 主题切换即时写 `settings` 表；主题目录、插件目录的读写与在访达中显示
 - 全文搜索：`search-index/` 生成 tantivy 索引（约 276K），搜「实体」命中并打开 `实体分类体系.md`
 - 更新：本地端点跑通 0.1.0 → 0.1.1，签名校验、原地替换、重启后最近文件/主题/索引全在
+- 最老目录链迁移：用隔离 HOME 造出 `md-editor-desktop/markdown-writing.db`，启动后被搬到 `Prime Mark/primemark.db`，
+  29 条最近文件与 7 项设置原样保留，`themes/` `plugins/` `recycle/` 自动补齐
 
 ## 运行期差异
 
