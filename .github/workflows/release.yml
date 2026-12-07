@@ -77,6 +77,16 @@ jobs:
             echo "latest.json 的下载地址按 tag 生成，版本对不上会让旧客户端拉错包。" >&2
             exit 1
           fi
+      # 先单独校验签名密钥，避免白跑十分钟构建才在签名那一步失败。
+      - name: Check signing secrets
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "缺少仓库 secret TAURI_SIGNING_PRIVATE_KEY，无法签 updater 包。" >&2
+            echo "Local key: ~/.tauri/primemark.key；密码 secret 可留空字符串。" >&2
+            exit 1
+          fi
       - name: Build app, DMG and updater artifacts
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
