@@ -53,9 +53,20 @@ jobs:
           workspaces: |
             src-tauri -> target
             core -> target
+      # cargo install 要编 7 分钟，缓存住二进制可以省掉每次发布的开销。
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri
+          key: tauri-cli-${{ runner.os }}-2.0
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: |
+          if ! command -v tauri >/dev/null 2>&1; then
+            cargo install tauri-cli --version "^2" --locked
+          fi
       - run: npm ci
+        working-directory: frontend
+      # tauri.conf.json 的 frontendDist 指向前端产物，没先构建就会直接报路径不存在。
+      - run: npm run build
         working-directory: frontend
       - name: Check tag matches tauri.conf.json
         run: |
