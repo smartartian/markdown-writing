@@ -198,6 +198,8 @@ async function saveAppState() {
       lastView: state.view,
       docDir: state.docDir,
       sidebarWidth: Math.round(state.sidebarWidth),
+      // 写作视图开关跟窗口走：下次打开还是上次的专注/打字机/只读
+      viewModes: { ...(state.viewModes || {}) },
     };
     if (state.currentDoc) {
       if (state.currentDoc.id) data.lastDocId = state.currentDoc.id;
@@ -367,6 +369,8 @@ function refreshBlockEditor() {
 function activateBlock(index) {
   const container = qs('#block-editor');
   if (!container) return;
+  // 只读模式：块不进入编辑态，连 active 都不加，避免键盘一按又改到模型
+  if (isReadOnlyMode()) return;
   const blocks = container.querySelectorAll('.block');
   if (index < 0) index = 0;
   if (index >= blocks.length) index = blocks.length - 1;
@@ -877,10 +881,13 @@ async function syncRenderedBlock(block) {
 }
 
 function onRenderedBlockInput(event) {
+  if (isReadOnlyMode()) return;
   if (event.isComposing || compositionController.isActive()) return;
   const block = event.target.closest('.block');
   if (!block) return;
   void syncRenderedBlock(block);
+  // 打字机模式：每次输入后把光标行拉回视口中线附近
+  if (state.viewModes?.typewriter) scheduleTypewriterCenter();
 }
 
 function onRenderedCompositionEnd(event) {
@@ -1298,6 +1305,8 @@ function onRenderedBlockKeydown(event) {
 function handleRenderedBlockKeydown(event) {
   const isCommand = event.metaKey || event.ctrlKey;
   const key = event.key.toLowerCase();
+  // 只读：除了复制、查找这类只读操作，一律不接
+  if (isReadOnlyMode() && !(isCommand && (key === 'c' || key === 'a' || key === 'f'))) return;
   if (matchesShortcut(event, getSetting('shortcuts.toggleSource', 'Cmd+/'))) {
     event.preventDefault();
     toggleSourceMode();
@@ -2546,6 +2555,26 @@ function exportDropdownHtml(id, extraClass = '') {
   `;
 }
 
+/**
+ * 写作视图下拉：专注 / 打字机 / 只读。
+ * 三个都只是 UI 状态（藏侧栏、暗化别的块、光标行居中、禁止编辑），不碰文档模型。
+ */
+function viewModeDropdownHtml() {
+  const item = (mode, icon, labelKey, hintKey) => `
+    <button class="export-item view-mode-item" type="button" data-view-mode="${mode}" aria-pressed="${state.viewModes?.[mode] ? 'true' : 'false'}">
+      <svg data-lucide="${icon}" width="14" height="14" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
+      <span class="view-mode-label">${t(labelKey)}</span>
+      <span class="view-mode-check">${state.viewModes?.[mode] ? '✓' : ''}</span>
+      <span class="view-mode-hint">${t(hintKey)}</span>
+    </button>`;
+  return `
+    <div class="export-dropdown export-dropdown-up hidden" id="view-mode-dropdown">
+      ${item('focus', 'target', 'main.viewMode.focus', 'main.viewMode.focusHint')}
+      ${item('typewriter', 'align-center', 'main.viewMode.typewriter', 'main.viewMode.typewriterHint')}
+      ${item('readOnly', 'lock', 'main.viewMode.readOnly', 'main.viewMode.readOnlyHint')}
+    </div>`;
+}
+
 // 底部状态栏的字数按钮 + 点击展开的统计面板
 function wordStatsHtml(stats) {
   const row = (id, key, labelKey) => `
@@ -2631,6 +2660,12 @@ function renderEditor() {
             <svg data-lucide="${state.sourceMode ? 'code' : 'eye'}" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
           </button>
           <div class="editor-titlebar-actions">
+            <div class="export-wrapper" id="view-mode-wrapper">
+              <button class="sidebar-icon" id="btn-view-mode" type="button" title="${t('main.viewMode')}" data-i18n-title="main.viewMode">
+                <svg data-lucide="target" width="16" height="16" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
+              </button>
+              ${viewModeDropdownHtml()}
+            </div>
             <button class="sidebar-icon" id="btn-history" title="${t('main.history')}">
               <svg data-lucide="history" width="16" height="16" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
             </button>
@@ -3519,6 +3554,94 @@ function hookSidebarResize() {
   });
 }
 
+/* ============================================================
+   写作视图：专注 / 打字机 / 只读
+   三者都是纯 UI 状态：只改 documentElement 上的 dataset 和 contenteditable，
+   文档模型、撤销栈、脏标记都不参与，所以随时开关都不会丢内容。
+   ============================================================ */
+
+function applyViewModes() {
+  const modes = state.viewModes || {};
+  const root = document.documentElement;
+  root.dataset.focusMode = modes.focus ? 'true' : 'false';
+  root.dataset.typewriterMode = modes.typewriter ? 'true' : 'false';
+  root.dataset.readOnlyMode = modes.readOnly ? 'true' : 'false';
+
+  const trigger = qs('#btn-view-mode');
+  if (trigger) {
+    trigger.classList.toggle('is-active', Boolean(modes.focus || modes.typewriter || modes.readOnly));
+    trigger.setAttribute('aria-pressed', String(Boolean(modes.focus || modes.typewriter || modes.readOnly)));
+  }
+
+  if (modes.readOnly) {
+    // 立刻收回已经激活的编辑块，不然切换后还能继续敲字
+    qs('#block-editor')?.querySelectorAll('.block-rendered').forEach(element => {
+      element.contentEditable = 'false';
+    });
+    qs('.block.active')?.classList.remove('active');
+    activeBlockIndex = -1;
+    window.getSelection()?.removeAllRanges();
+  }
+  if (modes.typewriter) keepCaretCentered();
+}
+
+function syncViewModeMenu() {
+  qs('#view-mode-dropdown')?.querySelectorAll('[data-view-mode]').forEach(item => {
+    const on = Boolean(state.viewModes?.[item.dataset.viewMode]);
+    item.setAttribute('aria-pressed', String(on));
+    const check = item.querySelector('.view-mode-check');
+    if (check) check.textContent = on ? '✓' : '';
+  });
+}
+
+function toggleViewMode(mode) {
+  if (!state.viewModes || !(mode in state.viewModes)) return;
+  state.viewModes[mode] = !state.viewModes[mode];
+  // 只读和源码模式互斥：源码区本来就是直接改文本
+  if (mode === 'readOnly' && state.viewModes.readOnly && state.sourceMode) toggleSourceMode();
+  applyViewModes();
+  syncViewModeMenu();
+  void saveAppState();
+}
+
+/** 打字机模式：让光标所在行停在视口 45% 的位置。 */
+function keepCaretCentered() {
+  const scroller = qs('#editor-scroll');
+  if (!scroller) return;
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return;
+  const range = selection.getRangeAt(0).cloneRange();
+  range.collapse(true);
+  const rect = range.getBoundingClientRect();
+  // 空行/刚点击时 rect 可能全是 0，这时不动滚动位置
+  if (!rect || (!rect.top && !rect.height)) return;
+  const box = scroller.getBoundingClientRect();
+  const delta = rect.top - (box.top + box.height * 0.45);
+  if (Math.abs(delta) > 24) scroller.scrollTop += delta;
+}
+
+let typewriterFrame = 0;
+function scheduleTypewriterCenter() {
+  if (!state.viewModes?.typewriter || typewriterFrame) return;
+  typewriterFrame = requestAnimationFrame(() => {
+    typewriterFrame = 0;
+    if (state.viewModes?.typewriter) keepCaretCentered();
+  });
+}
+
+function isReadOnlyMode() {
+  return Boolean(state.viewModes?.readOnly);
+}
+
+// 写作视图的运行时：套一次 dataset，并让打字机模式跟随光标。
+// 正常启动与崩溃恢复两条入口都要走到这里。
+function installViewModeRuntime() {
+  applyViewModes();
+  document.addEventListener('selectionchange', () => {
+    if (state.viewModes?.typewriter) scheduleTypewriterCenter();
+  });
+}
+
 function hookEditorEvents() {
   // 左侧导航切换
   document.querySelectorAll('[data-workspace-nav]').forEach(item => {
@@ -3550,6 +3673,24 @@ function hookEditorEvents() {
       void handleExportWithPlugins(format);
       lucideIcons();
     });
+  });
+
+  // 写作视图开关：专注 / 打字机 / 只读
+  const viewTrigger = qs('#btn-view-mode');
+  const viewMenu = qs('#view-mode-dropdown');
+  viewTrigger?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const shouldOpen = viewMenu?.classList.contains('hidden');
+    hideExportMenus();
+    viewMenu?.classList.toggle('hidden', !shouldOpen);
+    if (shouldOpen) syncViewModeMenu();
+  });
+  viewMenu?.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-view-mode]');
+    if (!item) return;
+    e.stopPropagation();
+    toggleViewMode(item.dataset.viewMode);
+    viewMenu.classList.add('hidden');
   });
 
   // 状态栏字数统计（点击按钮展开/收起统计面板）
@@ -3762,6 +3903,9 @@ function toggleSourceMode() {
     updateWordCount();
   }
   refreshFindReplaceMatches();
+  // 每次重渲染视图后重新套用专注/打字机/只读：dataset 挂在 documentElement 上不丢，
+  // 但新生成的块默认又是可编辑的，只读必须再收一次。
+  applyViewModes();
 }
 
 function handleEditorKeydown(e) {
@@ -4388,7 +4532,12 @@ async function init() {
 
   try {
     const recovered = await safety.offerCrashRecovery();
-    if (recovered) return;
+    if (recovered) {
+      // 崩溃恢复这条路径会在 init 中途直接返回，写作视图的运行时得单独装一次，
+      // 否则恢复出来的文档既不套用专注/打字机，也收不进只读。
+      installViewModeRuntime();
+      return;
+    }
   } catch (e) {}
 
   // 应用已保存的设置
@@ -4452,6 +4601,10 @@ async function init() {
   try { lastState = await restoreAppState(); } catch (e) {}
   if (lastState?.docDir) state.docDir = lastState.docDir;
   restorePanelWidths(lastState);
+  if (lastState?.viewModes) {
+    state.viewModes = { ...state.viewModes, ...lastState.viewModes };
+  }
+  installViewModeRuntime();
 
   // 每篇文档一个窗口：后台创建窗口时把文件路径写进 ?doc=，
   // 有这个参数就直接进编辑器，不经过首页。

@@ -8075,3 +8075,85 @@ select:focus-visible,
     padding: 22px 18px 48px;
   }
 }
+
+/* ============================================================
+   写作视图：专注 / 打字机 / 只读
+   三个开关只落在 documentElement 的 dataset 上，样式各自独立。
+   ============================================================ */
+
+/* 专注：藏掉侧栏与标题栏，把正文推到视觉中心 */
+[data-focus-mode="true"] #file-tree-container {
+  display: none;
+}
+
+[data-focus-mode="true"] #editor-view .editor-body {
+  --editor-sidebar-width: 0px;
+}
+
+[data-focus-mode="true"] #editor-view-titlebar {
+  opacity: 0.25;
+  transition: opacity var(--duration-fast) var(--easing-standard);
+}
+
+[data-focus-mode="true"] #editor-view-titlebar:hover {
+  opacity: 1;
+}
+
+/* 只在确实有「当前块」时暗化其它段：全都不激活时整页一起变灰更难看。
+   用 :focus-within 判断当前块，避免依赖 :has() 的样式失效缓存。 */
+[data-focus-mode="true"] #block-editor:focus-within .block:not(:focus-within) {
+  opacity: 0.45;
+  transition: opacity 160ms var(--easing-standard);
+}
+
+[data-focus-mode="true"] #editor-scroll .block.active {
+  opacity: 1;
+}
+
+/* 打字机：上下留出半屏空白，光标行才有地方居中 */
+[data-typewriter-mode="true"] #editor-scroll {
+  scroll-padding-block: 45vh;
+}
+
+[data-typewriter-mode="true"] #editor-scroll #block-editor {
+  padding-top: 40vh;
+  padding-bottom: 45vh;
+}
+
+/* 只读：不显示光标、不显示块高亮的编辑暗示 */
+[data-read-only-mode="true"] #block-editor .block-rendered {
+  caret-color: transparent;
+  cursor: default;
+}
+
+[data-read-only-mode="true"] #block-editor .block:hover {
+  background: transparent;
+}
+
+/* 视图下拉里的勾选与说明 */
+.view-mode-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px 1fr auto;
+  align-items: center;
+  column-gap: 8px;
+}
+
+.view-mode-check {
+  font-size: 11px;
+  color: var(--primary);
+  width: 10px;
+  text-align: right;
+}
+
+.view-mode-hint {
+  grid-column: 2 / -1;
+  font-size: 11px;
+  color: var(--muted-foreground, var(--foreground));
+  opacity: 0.6;
+  margin-top: 2px;
+}
+
+#btn-view-mode.is-active {
+  color: var(--primary);
+}
