@@ -27,12 +27,17 @@
     ],
     "security": {
       "csp": null,
-      "capabilities": ["default"]
+      "capabilities": [
+        "default"
+      ]
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -44,6 +49,9 @@
     "shortDescription": "Local-first Markdown writing tool",
     "macOS": {
       "minimumSystemVersion": "11.0"
+    },
+    "resources": {
+      "../core/target/release/primemark-core": "primemark-core"
     }
   }
 }

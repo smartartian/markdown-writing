@@ -3,6 +3,7 @@ pub mod document;
 pub mod image;
 pub mod plugin;
 pub mod recent;
+pub mod search;
 pub mod settings;
 pub mod theme;
 pub mod window;

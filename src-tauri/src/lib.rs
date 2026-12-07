@@ -1,23 +1,84 @@
 mod commands;
 mod config;
+mod core;
 mod db;
 mod fsutil;
 mod state;
 mod workspace;
 
 use state::AppCtx;
-use tauri::Manager;
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{Emitter, Manager};
+
+/// 原生菜单。只保留 Wails 版已有的两项文件操作，其余交给系统标准项，
+/// 避免前端还没实现的入口在菜单里出现。
+fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let app_menu = SubmenuBuilder::new(app, "Prime Mark")
+        .item(&PredefinedMenuItem::about(app, Some("关于 Prime Mark"), None)?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, Some("隐藏 Prime Mark"))?)
+        .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
+        .separator()
+        .item(&PredefinedMenuItem::quit(app, Some("退出 Prime Mark"))?)
+        .build()?;
+
+    let save = MenuItemBuilder::with_id("save", "保存")
+        .accelerator("CmdOrCtrl+S")
+        .build(app)?;
+    let save_as = MenuItemBuilder::with_id("save_as", "另存为…")
+        .accelerator("CmdOrCtrl+Shift+S")
+        .build(app)?;
+    let file_menu = SubmenuBuilder::new(app, "文件")
+        .item(&save)
+        .item(&save_as)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(app, "编辑")
+        .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
+        .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
+        .item(&PredefinedMenuItem::copy(app, Some("拷贝"))?)
+        .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+        .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
+        .build()?;
+
+    let window_menu = SubmenuBuilder::new(app, "窗口")
+        .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
+        .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+        .build()?;
+
+    MenuBuilder::new(app)
+        .items(&[&app_menu, &file_menu, &edit_menu, &window_menu])
+        .build()
+}
 
 pub fn run() {
     config::prepare_dirs().expect("无法准备配置目录");
     let db = db::Db::open(&config::db_path()).expect("无法打开数据库");
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppCtx::new(db))
         .setup(|app| {
+            // 原生菜单：文件 → 保存/另存为，转发成前端已有的 menu:* 事件。
+            let handle = app.handle().clone();
+            let menu = build_menu(&handle)?;
+            app.set_menu(menu)?;
+            app.on_menu_event(|app, event| match event.id().as_ref() {
+                "save" => {
+                    let _ = app.emit("menu:save", ());
+                }
+                "save_as" => {
+                    let _ = app.emit("menu:saveas", ());
+                }
+                _ => {}
+            });
+
             // 打开窗口时沿用上次记住的尺寸；没有记录就用手册里的默认值。
             if let Some(window) = app.get_webview_window("main") {
                 let stored = app
@@ -29,6 +90,13 @@ pub fn run() {
                 if !stored.trim().is_empty() {
                     let (width, height) = commands::window::parse_window_size(&stored);
                     let _ = window.set_size(tauri::LogicalSize::new(width as f64, height as f64));
+                }
+            }
+
+            // sidecar 常驻：启动失败不阻塞应用，搜索调用时会再试一次。
+            if let Ok(mut core) = app.state::<AppCtx>().core.lock() {
+                if let Err(error) = core.start() {
+                    eprintln!("sidecar 启动失败: {}", error);
                 }
             }
             Ok(())
@@ -82,7 +150,19 @@ pub fn run() {
             commands::window::window_size_remember,
             commands::window::window_set_pending_changes,
             commands::window::window_confirm_close,
+            commands::search::search_sync,
+            commands::search::search_query,
+            commands::search::document_outline,
+            commands::search::core_status,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("failed to start Prime Mark");
+
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Ok(mut core) = handle.state::<AppCtx>().core.lock() {
+                core.stop();
+            }
+        }
+    });
 }

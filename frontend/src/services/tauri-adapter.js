@@ -13,7 +13,6 @@ const pending = name => () =>
 
 /** 尚未迁移的命令集中登记，迁移完成后从这里逐条删除。 */
 const notYet = {
-  searchDocuments: 'search_query',
   getApplicationIconContentRatio: 'app_icon_ratio_get',
   setApplicationIcon: 'window_set_app_icon',
 };
@@ -87,6 +86,12 @@ export const tauriAdapter = {
   rememberWindowSize: () => invoke('window_size_remember'),
   setPendingChanges: (count, summary) => invoke('window_set_pending_changes', { count, summary }),
   confirmClose: () => invoke('window_confirm_close'),
+
+  // ---- 全文检索 / 结构解析 ----
+  searchDocuments: (query, limit) => invoke('search_query', { query, limit }),
+  syncSearchIndex: () => invoke('search_sync'),
+  documentOutline: path => invoke('document_outline', { path }),
+  coreStatus: () => invoke('core_status'),
 
   // ---- 待迁移 ----
   ...Object.fromEntries(Object.entries(notYet).map(([key, command]) => [key, pending(command)])),
