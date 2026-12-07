@@ -11,7 +11,8 @@ Wails 和 Tauri 都只是 WebView 宿主，外壳层没有代差；真正的差�
 ## 命令对照
 
 旧的 Go 方法名（`window.go.main.App.Xxx`）统一改成 `<域>_<动作>` 的 Tauri 命令，参数一律具名 + camelCase。
-前端通过 `frontend/src/services/tauri-adapter.js` 映射，`wails-adapter.js` 保留在原位不影响历史分支。
+前端通过 `frontend/src/services/tauri-adapter.js` 映射，`platform.js` 只留 Tauri 与浏览器两条分支
+（`wails-adapter.js` 与 `frontend/wailsjs/` 随 Go 外壳一并删除，历史在 `v0.0.6`）。
 
 | 域 | 命令 |
 | --- | --- |
@@ -68,8 +69,13 @@ Wails 和 Tauri 都只是 WebView 宿主，外壳层没有代差；真正的差�
 - **软件更新**：Tauri updater + minisign，清单挂 `releases/latest/download/latest.json`。
   安装后不自动重启，由提示里的「立即重启」触发。
 
+## 旧外壳的下场
+
+Go + Wails 的源码（`app.go` `db.go` `coresidecar.go` `main.go` `application_icon*.go` 及单测、`go.mod` `go.sum`
+`wails.json`）、生成的 `frontend/wailsjs/`、Wails 的 `build/darwin` 与 `build/windows` 模板、`build/build-core.sh`
+已从主分支删除，`v0.0.6` 是可回退的最后一个 Go 版本。
+
 ## 还没做
 
 - Windows 目标与 Windows sidecar（第一版只发 macOS arm64）
-- 现有 Go 代码是否删除（建议主分支删，`v0.0.6` 可回退）
-- CI：目前是本地跑 `build/release-macos.sh`，没有自动化出包与上传 Release
+- `.md` 文件关联（双击打开），Go 版本也没有，属既有缺失

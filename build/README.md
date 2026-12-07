@@ -4,8 +4,9 @@
 但 `build/` 里的图标与安装镜像外观资源仍然复用。
 
 * `bin` - 产物目录（已在 `.gitignore`，不入库）
-* `darwin` - Wails 时代的 macOS 模板，仅作历史对照
-* `windows` - Wails 时代的 Windows 资源，暂未迁移
+* `appicon.png` / `installer-background.*` - 应用图标源图与 DMG 背景图
+* `create-installer-dmg.sh` - DMG 外观与打包
+* `release-macos.sh` - 一条命令跑完 sidecar → 应用包 → DMG → `latest.json`
 
 ## macOS
 
@@ -51,4 +52,5 @@ export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""   # 私钥无口令时填空字符�
 
 ## Windows
 
-Tauri 侧尚未配置 Windows 目标（第一版只发 macOS arm64）。`windows/` 下的清单仍属 Wails 时代。
+尚未配置 Windows 目标（第一版只发 macOS arm64）。Go 时代的 NSIS 模板已随旧外壳删除，
+后续要做时需要按 Tauri 的 `bundle.targets` 重新配一遍。

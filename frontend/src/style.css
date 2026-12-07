@@ -91,11 +91,11 @@ input, textarea, [contenteditable] { outline: none; }
 #app { height: 100%; display: flex; flex-direction: column; }
 .view-shell { position: relative; height: 100%; }
 
+/* 窗口拖动由 platform.installWindowDrag() 接管，选择器需与之保持一致。 */
 .home-shell,
 .editor-titlebar.app-panel,
 .sidebar-titlebar {
   -webkit-app-region: drag;
-  --wails-draggable: drag;
 }
 
 button,
@@ -109,12 +109,6 @@ select,
   .home-recent-panel .app-panel-body,
   .editor-titlebar-actions {
   -webkit-app-region: no-drag;
-  --wails-draggable: no-drag;
-}
-
-.editor-writing-area,
-.home-launch-panel .welcome-panel {
-  --wails-drop-target: drop;
 }
 
 /* ============================================================
@@ -7654,7 +7648,6 @@ select:focus-visible,
 
 .home-surface {
   position: relative;
-  --wails-drop-target: drop;
   flex: 1;
   min-width: 0;
   display: flex;

@@ -1,7 +1,14 @@
 import './style.css';
 
 import { version as APP_VERSION } from '../package.json';
-import { hostLabel, onBeforeClose, onEvent, onFileDrop, openExternal } from './services/platform.js';
+import {
+  hostLabel,
+  installWindowDrag,
+  onBeforeClose,
+  onEvent,
+  onFileDrop,
+  openExternal,
+} from './services/platform.js';
 import { bootstrapApplication } from './app/bootstrap';
 import { hasExternalConflict, isExternalModificationError, syncDirtyState } from './core/dirty-state.js';
 import { state } from './core/state';
@@ -3984,6 +3991,7 @@ let fileDropCleanup = null;
 async function init() {
   $app = document.querySelector('#app');
   markdownAssetResolver.start();
+  installWindowDrag();
 
   // 关闭守卫必须在恢复流程之前注册，否则恢复文档后提前返回会导致应用无法关闭。
   try {

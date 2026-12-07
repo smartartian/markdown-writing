@@ -99,7 +99,7 @@ frontend/
   src/editor-core/     editor kernel, see Editor architecture above
   src/ui/              editor surface: WYSIWYG, source peek, find/replace, outline, paste, splitter, brand
   src/modules/         editor wiring, file tree, settings, export, safety
-  src/services/        storage adapters (Tauri, Wails, or browser) selected by document-store
+  src/services/        storage adapters (Tauri or browser) selected by document-store
   src/themes/          theme registry, built-in palettes, validation and migration
   src/markdown/        renderer, sanitizer, and asset resolution
   src/i18n/            language resolution, translations, runtime switching
@@ -113,7 +113,7 @@ docs/                  theme configuration, plugin packages, manual GUI QA check
 ## Requirements
 
 - **Packaged app:** macOS on Apple Silicon (M1 and later). Intel Mac, Windows, and Linux packages are not published, and macOS builds are unsigned, so the first launch may require confirmation in System Settings → Privacy & Security.
-- **Building from source:** Rust stable, the Tauri CLI v2, and Node.js 22+. The legacy Go sources still build with Go 1.23+ and the Wails CLI v2.12.0, but they are no longer the shipping shell.
+- **Building from source:** Rust stable, the Tauri CLI v2, and Node.js 22+.
 
 ## Development
 
@@ -137,8 +137,6 @@ cd ../website && npm run check && npm test
 cargo test --manifest-path core/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
-
-The Go sources are still exercised by `go test ./...` and `go vet ./...` until the legacy shell is removed.
 
 `npm test` covers the editor-core layering gate, the editor-core suites, and the `src/ui` integration suites. Two extra frontend scripts are available:
 

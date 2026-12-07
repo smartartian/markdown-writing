@@ -13,6 +13,11 @@ Desktop shell migration release: the Wails v2 + Go host is replaced by Tauri v2 
 - Updates: the in-app updater downloads and verifies a minisign-signed bundle from GitHub Releases and replaces the app in place, instead of only comparing tags and pointing at the release page.
 - Runtime Dock icon: the brand logo is applied through an Objective-C bridge (`NSApplication.setApplicationIconImage:`), pre-inset to 824/1024 on macOS 26+ so it matches the packaged icon.
 - Release: `build/release-macos.sh` builds the sidecar, the app, the DMG with the existing Finder layout, and the updater artifacts plus `latest.json`; the release workflow publishes all of them.
+- Window dragging: the title bar and side panel drag the window through `startDragging()` on mousedown, because WKWebView ignores `-webkit-app-region`.
+
+### Removed
+
+- The Go + Wails shell: `app.go`, `db.go`, `coresidecar.go`, `main.go`, `config.go`, the `application_icon` files and their tests, `go.mod`, `go.sum`, `wails.json`, the generated `frontend/wailsjs/` bindings, the Wails `build/darwin` and `build/windows` templates, and `build/build-core.sh`. `v0.0.6` is the last Go release and stays available for rollback.
 
 ### Fixed
 

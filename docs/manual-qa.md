@@ -4,7 +4,7 @@ This checklist covers the behavior that cannot be reliably automated in the curr
 
 ## Native IME
 
-- [ ] Open a document in the native Wails window.
+- [ ] Open a document in the native app window.
 - [ ] Enter Chinese text with Pinyin candidate selection.
 - [ ] Switch candidate words during composition.
 - [ ] Cancel composition with Escape.
