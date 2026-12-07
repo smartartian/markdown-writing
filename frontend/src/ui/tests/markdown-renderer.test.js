@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMarkdownRenderer } from '../../markdown/renderer.js';
+import { htmlToMarkdown } from '../wysiwyg.js';
 
 const renderer = createMarkdownRenderer({ sanitize: html => html });
 
@@ -18,6 +19,21 @@ test('markdown renderer wraps tables and preserves alignment', () => {
   assert.match(html, /<th scope="col" align="right">Note<\/th>/);
   assert.match(html, /<td align="left">Alice<\/td>/);
   assert.match(html, /<tbody>/);
+});
+
+test('markdown renderer wraps header cells in a table row', () => {
+  const html = renderer.render('| a | b |\n| --- | --- |\n| 1 | 2 |');
+  // 表头必须有 <tr>，否则键盘导航只能看到 tbody 的行
+  assert.match(html, /<thead>\s*<tr><th[^>]*>a<\/th>\s*<th[^>]*>b<\/th>\s*<\/tr>/);
+});
+
+test('table html round-trips back to the same markdown', async () => {
+  // 单元格编辑、加行加列都是「改 DOM → 反推 Markdown」，
+  // 这条保证改完的表格不会写出多一行空行或者丢掉分隔行。
+  const source = '| Name | State |\n| --- | --- |\n| Alice | Done |\n| Bob | Doing |';
+  const html = renderer.render(source);
+  const out = await htmlToMarkdown(html);
+  assert.equal(out, source);
 });
 
 test('markdown renderer keeps gfm task lists and strikethrough', () => {

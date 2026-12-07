@@ -1,5 +1,6 @@
 import { Marked, Renderer } from 'marked';
 import { sanitizeMarkdownHtml } from './sanitizer.js';
+import { highlightToHtml, normalizeLanguage } from './highlight.js';
 
 function escapeAttribute(value) {
   return String(value ?? '')
@@ -75,11 +76,25 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
-function createMarkdownRendererInstance() {
+function createMarkdownRendererInstance({ highlight = true } = {}) {
   const renderer = new Renderer();
 
+  // 代码块：高亮只在「阅读态」渲染。可视区里正在编辑的块必须是纯文本，
+  // 否则光标会落进 <span> 中间、输入被着色片段切断（见 plainCode 调用方）。
+  renderer.code = function renderCode({ text, lang }) {
+    const code = String(text ?? '');
+    const language = normalizeLanguage(lang);
+    const languageAttr = language ? ` class="language-${escapeAttribute(language)}"` : '';
+    const dataLang = language ? ` data-lang="${escapeAttribute(language)}"` : '';
+    const highlighted = highlight ? highlightToHtml(code, language) : '';
+    const body = highlighted || escapeHtml(code);
+    return `<pre class="md-code"${dataLang}><code${languageAttr}>${body}</code></pre>\n`;
+  };
+
   renderer.table = function renderTable({ header, rows }) {
-    const headerHtml = header.map(cell => this.tablecell(cell)).join('');
+    // 表头也包一层 <tr>：没有它，`thead > th` 这一层在 DOM 上不是「行」，
+    // 表格的键盘导航（Tab 走单元格、加列）只能看到 tbody，表头会被漏掉。
+    const headerHtml = `<tr>${header.map(cell => this.tablecell(cell)).join('')}</tr>`;
     const bodyHtml = rows
       .map(row => this.tablerow({ text: row.map(cell => this.tablecell(cell)).join('') }))
       .join('');
@@ -125,14 +140,26 @@ export function createMarkdownRenderer({
     extensions: [imageWidthExtension, highlightExtension, ...(options.extensions || [])],
   });
 
+  // 阅读态与编辑态各用一份实例：同一份源码、只差代码块要不要着色。
+  const plainRenderer = createMarkdownRendererInstance({ highlight: false });
+  const plainMarked = new Marked({
+    breaks: true,
+    gfm: true,
+    ...options,
+    renderer: plainRenderer,
+    extensions: [imageWidthExtension, highlightExtension, ...(options.extensions || [])],
+  });
+
   function render(markdown, renderOptions = {}) {
     const source = String(markdown ?? '');
+    const { plainCode = false, ...markedOptions } = renderOptions;
     // 单行 MDX 组件（<Component />）交给 marked 当 HTML 处理会被清洗成空内容，
     // 块在编辑器里就是一片空白，这里直接按等宽文本显示原文。
     if (MDX_LINE_PATTERN.test(source)) {
       return `<pre class="mdx-block"><code>${escapeHtml(source.trim())}</code></pre>`;
     }
-    const html = marked.parse(source, renderOptions);
+    const parser = plainCode ? plainMarked : marked;
+    const html = parser.parse(source, markedOptions);
     return sanitize(html);
   }
 

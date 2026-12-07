@@ -60,6 +60,7 @@ const SHORTCUT_DEFINITIONS = {
   openSettings: { label: '打开设置', default: 'Cmd+,', description: '打开设置界面' },
   insertMdx: { label: '插入 MDX 组件', default: 'Cmd+Shift+M', description: '插入 MDX 组件模板' },
   insertTable: { label: '插入表格', default: 'Option+Cmd+T', description: '在当前块后插入 Markdown 表格' },
+  formatCjk: { label: '中文排版整理', default: 'Option+Cmd+F', description: '统一中英间距、全角标点与中文引号' },
   undo: { label: '撤销', default: 'Cmd+Z', description: '撤销上一步编辑' },
   redo: { label: '重做', default: 'Cmd+Shift+Z', description: '恢复已撤销的编辑' },
 };

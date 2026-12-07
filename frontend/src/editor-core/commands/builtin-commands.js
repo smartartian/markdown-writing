@@ -8,6 +8,7 @@ import {
 } from '../lists.js';
 import { createPosition, createSelection } from '../selection/model.js';
 import { inlinePositionToTextOffset } from '../selection/inline-path.js';
+import { formatCjkMarkdown } from '../text/cjk.js';
 import { createCommandRegistry } from './command-registry.js';
 
 function globalOffset(position) {
@@ -223,6 +224,26 @@ export function createBuiltinCommands() {
 
   registry.register('indentList', ({ session, size = 4 }) => indentBlock(session, true, size));
   registry.register('outdentList', ({ session, size = 4 }) => indentBlock(session, false, size));
+
+  // 中文排版整理：整篇按块跑一遍纯文本规则，代码块整体跳过。
+  // 只有真的改动了才提交事务，否则一次空按会平白多出一个撤销步。
+  registry.register('formatCjk', ({ session }) => {
+    const transaction = session.createTransaction({ source: 'command' });
+    let changed = false;
+    for (const block of session.document.blocks) {
+      if (block.attrs?.separator || block.type === BLOCK_TYPES.CODE) continue;
+      const next = formatCjkMarkdown(block.raw);
+      if (next === block.raw) continue;
+      transaction.replace(block.id, next);
+      changed = true;
+    }
+    if (!changed) return null;
+    const selection = session.selection;
+    const result = session.apply(transaction, { coalesceKey: null });
+    // 整理的是整篇文本，光标不该被折到某个块首，保持原来的选区
+    if (selection) session.setSelection(selection);
+    return result;
+  });
 
   return registry;
 }

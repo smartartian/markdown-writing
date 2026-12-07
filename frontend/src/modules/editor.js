@@ -118,12 +118,12 @@ export function createEditorCore({
     return `block block-${block.type}${levelClass}${isActive ? ' active' : ''}`;
   }
 
-  function renderBlockHtml(block) {
+  function renderBlockHtml(block, options = {}) {
     if (!block.raw || !block.raw.trim()) {
       return block.type === 'paragraph' ? '<p><br></p>' : '';
     }
     if (block.type === 'hr') return '<hr>';
-    return renderMarkdown(block.raw);
+    return renderMarkdown(block.raw, options);
   }
 
   function buildBlockEditorHtml(md) {
@@ -139,7 +139,8 @@ export function createEditorCore({
       const block = blocks[i];
       const isActive = i === activeIndex;
       const rawEscaped = escapeHtml(block.raw || '');
-      const rendered = renderBlockHtml(block);
+      // 正在编辑的块不走高亮：代码块里的 <span> 会把光标和输入切成碎片。
+      const rendered = renderBlockHtml(block, { plainCode: isActive });
       html += `
         <div class="${getBlockClassName(block, isActive)}" data-block-id="${escapeHtml(block.blockId || `block-${i}`)}" data-block-index="${i}" data-block-type="${escapeHtml(block.type)}">
           <div class="block-source" contenteditable="false" hidden>${rawEscaped || '&#8203;'}</div>

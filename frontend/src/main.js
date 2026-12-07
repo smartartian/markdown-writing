@@ -397,6 +397,7 @@ function activateBlock(index) {
     const rendered = nextBlock.querySelector('.block-rendered');
     if (rendered) {
       rendered.contentEditable = 'true';
+      collapseCodeHighlight(rendered);
       rendered.focus();
       // 光标放到末尾
       const sel = window.getSelection();
@@ -412,6 +413,18 @@ function activateBlock(index) {
 function parseSingleBlock(raw, blockEl) {
   const parsed = parseMarkdownBlocks(raw || '')[0];
   return { ...parsed, raw: raw || '' };
+}
+
+/**
+ * 代码块从阅读态切到编辑态时，把高亮 span 折回纯文本。
+ * <span class="tok-*"> 会把光标落点、输入字符切碎，编辑态必须只有一个文本节点；
+ * 离开编辑态后由 activateBlock / renderBlockFromSource 重新渲染，颜色会自己回来。
+ */
+function collapseCodeHighlight(rendered) {
+  if (!rendered) return;
+  rendered.querySelectorAll('pre.md-code > code').forEach(code => {
+    if (code.firstElementChild) code.textContent = code.textContent;
+  });
 }
 
 // 创建新块（在指定索引后）
@@ -516,6 +529,70 @@ function hookBlockEvents() {
   // 点击空白区域 → 激活最后一个块
   container.removeEventListener('click', onContainerClick);
   container.addEventListener('click', onContainerClick);
+  container.removeEventListener('copy', onEditorCopy);
+  container.addEventListener('copy', onEditorCopy);
+}
+
+/* ============================================================
+   跨块复制
+   只有激活块是 contenteditable，浏览器默认会按「渲染后的 HTML」复制，
+   跨块选中时粘出去是带样式的碎片。这里把选区按块切开：
+   整块包含的直接用块源码（`.block-source` 里就是该块的 Markdown），
+   首尾被切开的块取被选中那一段，最后按空行拼成一个 Markdown 片段。
+   ============================================================ */
+
+function blockOfNode(node) {
+  const el = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+  return el?.closest?.('.block') || null;
+}
+
+function onEditorCopy(event) {
+  if (!event.clipboardData) return;
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  const startBlock = blockOfNode(range.startContainer);
+  const endBlock = blockOfNode(range.endContainer);
+  // 单块内的复制交给浏览器，正常的内联格式和富文本粘贴都靠它
+  if (!startBlock || !endBlock || startBlock === endBlock) return;
+
+  const container = qs('#block-editor');
+  const blocks = [...(container?.querySelectorAll('.block') || [])];
+  const from = blocks.indexOf(startBlock);
+  const to = blocks.indexOf(endBlock);
+  if (from < 0 || to < 0 || to < from) return;
+
+  const parts = [];
+  for (let index = from; index <= to; index += 1) {
+    const block = blocks[index];
+    const rendered = block.querySelector('.block-rendered');
+    const source = block.querySelector('.block-source');
+    if (!rendered) continue;
+    const raw = (source?.textContent || '').replace(/\u200B/g, '').trim();
+
+    if (index > from && index < to) {
+      if (raw) parts.push(raw);
+      continue;
+    }
+
+    const partial = document.createRange();
+    if (index === from) {
+      partial.setStart(range.startContainer, range.startOffset);
+      partial.setEnd(rendered, rendered.childNodes.length);
+    } else {
+      partial.setStart(rendered, 0);
+      partial.setEnd(range.endContainer, range.endOffset);
+    }
+    const text = partial.toString().replace(/\u200B/g, '').trim();
+    if (!text) continue;
+    // 整块都被选中时用源码，保住 **加粗**、列表符号这些标记
+    const coversWholeBlock = text === rendered.textContent.replace(/\u200B/g, '').trim();
+    parts.push(coversWholeBlock && raw ? raw : text);
+  }
+
+  if (!parts.length) return;
+  event.preventDefault();
+  event.clipboardData.setData('text/plain', parts.join('\n\n'));
 }
 
 function onBlockClick(e) {
@@ -527,6 +604,31 @@ function onBlockClick(e) {
   if (idx === activeBlockIndex && block.classList.contains('active')) return;
   captureBlockSelection();
   activateBlock(idx);
+  // activateBlock 会把光标放到块尾；用户是点着某一格/某一行进来的，
+  // 这里按点击坐标把光标还回原处，否则点表格第二列会跑到最后一格。
+  placeCaretFromPointer(e);
+}
+
+function placeCaretFromPointer(event) {
+  const x = event?.clientX;
+  const y = event?.clientY;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  let range = null;
+  if (typeof document.caretRangeFromPoint === 'function') {
+    range = document.caretRangeFromPoint(x, y);
+  } else if (typeof document.caretPositionFromPoint === 'function') {
+    const position = document.caretPositionFromPoint(x, y);
+    if (position) {
+      range = document.createRange();
+      range.setStart(position.offsetNode, position.offset);
+      range.collapse(true);
+    }
+  }
+  const active = qs('#block-editor .block.active .block-rendered');
+  if (!range || !active || !active.contains(range.startContainer)) return;
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
 }
 
 function onRenderedBlockPointerDown(event) {
@@ -947,6 +1049,117 @@ async function splitRenderedBlock(block) {
   });
 }
 
+/* ============================================================
+   表格：单元格导航与行列编辑
+   表格是块内的原生 <table>，改完 DOM 由 syncRenderedBlock 反推回 Markdown。
+   这里只做三件事：Tab 在单元格间走、Enter 下移一行、Mod(+Shift)+Enter 加行/加列。
+   ============================================================ */
+
+function tableCells(table) {
+  return [...table.querySelectorAll('tr')]
+    .flatMap(row => [...row.children])
+    .filter(cell => cell.tagName === 'TH' || cell.tagName === 'TD');
+}
+
+function tableColumnCount(table) {
+  return [...table.querySelectorAll('tr')]
+    .reduce((max, row) => Math.max(max, row.children.length), 0);
+}
+
+function focusTableCell(cell) {
+  if (!cell) return;
+  const range = document.createRange();
+  range.selectNodeContents(cell);
+  range.collapse(false);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function addTableRow(table, referenceRow, position = 'after') {
+  const columns = Math.max(1, tableColumnCount(table));
+  const row = document.createElement('tr');
+  for (let index = 0; index < columns; index += 1) {
+    // 空单元格不能放 <br>：反推 Markdown 时它会变成换行，把表格行拆坏
+    row.appendChild(document.createElement('td'));
+  }
+  const parent = referenceRow?.parentNode || table.querySelector('tbody') || table;
+  if (referenceRow && position === 'before') parent.insertBefore(row, referenceRow);
+  else if (referenceRow) parent.insertBefore(row, referenceRow.nextSibling);
+  else parent.appendChild(row);
+  return row;
+}
+
+function addTableColumn(table, referenceCell) {
+  const rows = [...table.querySelectorAll('tr')];
+  const at = referenceCell ? [...referenceCell.parentNode.children].indexOf(referenceCell) + 1 : -1;
+  const align = referenceCell?.getAttribute('align');
+  let created = null;
+  for (const row of rows) {
+    const isHeaderRow = row.parentNode?.tagName === 'THEAD';
+    const cell = document.createElement(isHeaderRow ? 'th' : 'td');
+    // 沿用参考列的对齐方式，否则新列在重排前会突然改成左对齐
+    if (align) cell.setAttribute('align', align);
+    if (isHeaderRow) cell.setAttribute('scope', 'col');
+    const index = at >= 0 ? Math.min(at, row.children.length) : row.children.length;
+    row.insertBefore(cell, row.children[index] || null);
+    if (referenceCell && row === referenceCell.parentNode) created = cell;
+  }
+  return created;
+}
+
+/**
+ * 返回 true 表示按键已被表格消费。
+ */
+function handleTableKeydown(event, cell, { isCommand = false } = {}) {
+  const table = cell.closest('table');
+  const block = cell.closest('.block');
+  if (!table || !block) return false;
+
+  if (event.key === 'Tab' && !isCommand && !event.altKey) {
+    event.preventDefault();
+    const cells = tableCells(table);
+    const delta = event.shiftKey ? -1 : 1;
+    const next = cells[cells.indexOf(cell) + delta];
+    if (next) {
+      focusTableCell(next);
+    } else if (delta > 0) {
+      // 最后一个单元格再 Tab：补一行，落在新行同列
+      const column = [...cell.parentNode.children].indexOf(cell);
+      const row = addTableRow(table, cell.closest('tr'), 'after');
+      focusTableCell(row.children[column] || row.firstElementChild);
+    } else {
+      focusTableCell(cells[0]);
+    }
+    void syncRenderedBlock(block);
+    return true;
+  }
+
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    if (isCommand && event.shiftKey) {
+      focusTableCell(addTableColumn(table, cell));
+    } else if (isCommand) {
+      const row = addTableRow(table, cell.closest('tr'), 'after');
+      focusTableCell(row.children[[...cell.parentNode.children].indexOf(cell)] || row.firstElementChild);
+    } else {
+      // 回车 = 下移一行同列（Markdown 单元格里放不下换行，别让它拆块）
+      const rows = [...table.querySelectorAll('tr')];
+      const column = [...cell.parentNode.children].indexOf(cell);
+      const below = rows[rows.indexOf(cell.closest('tr')) + 1];
+      if (below) {
+        focusTableCell(below.children[column] || below.firstElementChild);
+      } else {
+        const row = addTableRow(table, cell.closest('tr'), 'after');
+        focusTableCell(row.children[column] || row.firstElementChild);
+      }
+    }
+    void syncRenderedBlock(block);
+    return true;
+  }
+  return false;
+}
+
 function onRenderedBlockKeydown(event) {
   handleRenderedBlockKeydown(event);
   // 这些分支自己改模型、自己改 DOM，不会触发 input 事件，
@@ -979,6 +1192,10 @@ function handleRenderedBlockKeydown(event) {
     redoEditor();
     return;
   }
+  // 表格：光标在单元格里时，方向键/回车/Tab 归表格自己管，
+  // 否则 Enter 会被当成「拆块」，一按表格就散架。
+  const tableCell = event.target.closest?.('td, th');
+  if (tableCell && handleTableKeydown(event, tableCell, { isCommand })) return;
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     const block = event.target.closest('.block');
     event.preventDefault();
@@ -1056,6 +1273,7 @@ function runRenderedStructureShortcut(event) {
   else if (hit('shortcuts.orderedList', 'Cmd+Shift+O')) name = 'toggleOrderedList';
   else if (hit('shortcuts.taskList', 'Cmd+Shift+T')) name = 'toggleTaskList';
   else if (hit('shortcuts.insertTable', 'Option+Cmd+T')) name = 'insertTable';
+  else if (hit('shortcuts.formatCjk', 'Option+Cmd+F')) name = 'formatCjk';
   else if (hit('shortcuts.insertMdx', 'Cmd+Shift+M')) name = 'insertMdx';
   else if (hit('shortcuts.paragraph', 'Option+Cmd+0')) {
     name = 'setHeading';
@@ -1353,15 +1571,17 @@ function onBlockBeforeInput(e) {
 function renderBlockFromSource(source, block) {
   const raw = (source.textContent || '').replace(/\u200B/g, '');
   const blockType = parseSingleBlock(raw, block);
-  block.className = getBlockClassName(blockType, true);
+  const wasActive = block.classList.contains('active');
+  block.className = getBlockClassName(blockType, wasActive);
   block.dataset.blockType = blockType.type;
   const newHtml = blockType.raw
-    ? markdownRenderer.render(blockType.raw)
+    ? markdownRenderer.render(blockType.raw, { plainCode: wasActive })
     : '<p><br></p>';
   const renderedEl = block.querySelector('.block-rendered');
   if (renderedEl) {
     renderedEl.innerHTML = newHtml || '<p><br></p>';
-    renderedEl.contentEditable = block.classList.contains('active') ? 'true' : 'false';
+    if (wasActive) collapseCodeHighlight(renderedEl);
+    renderedEl.contentEditable = wasActive ? 'true' : 'false';
   }
 }
 
@@ -1563,6 +1783,11 @@ function onBlockKeydown(e) {
   if (matchesShortcut(e, getSetting('shortcuts.link', 'Cmd+Shift+K'))) {
     e.preventDefault();
     executeEditorCommand('insertLink');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.formatCjk', 'Option+Cmd+F'))) {
+    e.preventDefault();
+    executeEditorCommand('formatCjk');
     return;
   }
   if (matchesShortcut(e, getSetting('shortcuts.codeBlock', 'Cmd+Shift+C'))) {

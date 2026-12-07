@@ -1504,6 +1504,74 @@ select,
   font-size: 0.875em;
 }
 
+/* ============================================================
+   代码块语法高亮
+   颜色只跟明暗变体走，不跟主题强调色走：四套主题下对比度一致，
+   导出（html2canvas / PDF）也不会因为 color-mix 之类的新语法掉色。
+   ============================================================ */
+:root {
+  --tok-com: #8a8577;
+  --tok-str: #a34a22;
+  --tok-num: #8f5a00;
+  --tok-kw: #6b3fa0;
+  --tok-fn: #1f6feb;
+  --tok-type: #0d7a6f;
+  --tok-lit: #a4501a;
+  --tok-key: #1f6feb;
+  --tok-tag: #b03a2e;
+  --tok-attr: #8f5a00;
+  --tok-op: #7c7f86;
+}
+
+[data-theme-variant="dark"] {
+  --tok-com: #7f8590;
+  --tok-str: #e2a07a;
+  --tok-num: #e3c07b;
+  --tok-kw: #b79cf0;
+  --tok-fn: #7cb6ff;
+  --tok-type: #66d9c0;
+  --tok-lit: #f0a878;
+  --tok-key: #7cb6ff;
+  --tok-tag: #ff8b7b;
+  --tok-attr: #e3c07b;
+  --tok-op: #9aa0aa;
+}
+
+.editor-paper pre.md-code {
+  position: relative;
+}
+
+.editor-paper pre.md-code[data-lang]::after {
+  content: attr(data-lang);
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg-placeholder);
+  opacity: 0.75;
+  pointer-events: none;
+  user-select: none;
+}
+
+.editor-paper pre.md-code > code {
+  display: block;
+  white-space: pre;
+}
+
+.tok-com { color: var(--tok-com); font-style: italic; }
+.tok-str { color: var(--tok-str); }
+.tok-num { color: var(--tok-num); }
+.tok-kw { color: var(--tok-kw); }
+.tok-fn { color: var(--tok-fn); }
+.tok-type { color: var(--tok-type); }
+.tok-lit { color: var(--tok-lit); }
+.tok-key { color: var(--tok-key); }
+.tok-tag { color: var(--tok-tag); }
+.tok-attr { color: var(--tok-attr); }
+.tok-op { color: var(--tok-op); }
+
 /* 光标闪烁 */
 @keyframes cursor-blink {
   0%, 100% { opacity: 1; }
