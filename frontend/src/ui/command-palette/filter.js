@@ -1,5 +1,6 @@
 // 命令面板的纯过滤层：把「输入」变成排好序的候选，不碰 DOM。
-// 打分规则刻意简单：前缀命中 > 词首命中 > 包含 > 子序列，分数相同保持原顺序。
+// 打分规则刻意简单：前缀命中 > 词首命中 > 包含 > 分组名包含 > 子序列，分数相同保持原顺序。
+// 分组名单独降权，是为了让「导出」这类只能靠组名命中的查询也能出结果。
 
 function normalize(value) {
   return String(value ?? '').toLocaleLowerCase();
@@ -25,10 +26,10 @@ export function scoreCommand(item, query) {
 
   const label = normalize(item.label);
   const keywords = (item.keywords || []).map(normalize);
-  const haystacks = [label, ...keywords];
+  const group = normalize(item.group);
 
   let best = null;
-  for (const haystack of haystacks) {
+  for (const haystack of [label, ...keywords]) {
     if (!haystack) continue;
     if (haystack.startsWith(needle)) {
       best = Math.max(best ?? 0, 1000 - haystack.length);
@@ -46,6 +47,13 @@ export function scoreCommand(item, query) {
     }
     const sub = subsequenceScore(haystack, needle);
     if (sub !== null) best = Math.max(best ?? 0, 100 + sub);
+  }
+
+  // 分组名只算「包含」和前缀，且整体低于命令名命中：输入「导出」能出四个导出项，
+  // 但不会反超名字里真的带这两个字的命令。
+  if (group) {
+    if (group.startsWith(needle)) best = Math.max(best ?? 0, 320 - group.length);
+    else if (group.includes(needle)) best = Math.max(best ?? 0, 300 - group.indexOf(needle));
   }
 
   return best;

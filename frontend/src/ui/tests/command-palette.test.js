@@ -37,3 +37,23 @@ test('command palette: unmatched query returns nothing', () => {
 test('command palette: scoring is case insensitive', () => {
   assert.equal(scoreCommand({ label: 'Bold' }, 'bold'), scoreCommand({ label: 'Bold' }, 'BOLD'));
 });
+test('command palette: group name matches but ranks below label hits', () => {
+  const withGroups = [
+    { id: 'pdf', label: 'PDF', group: '导出' },
+    { id: 'png', label: '图片 (PNG)', group: '导出' },
+    { id: 'exportText', label: '导出为纯文本', group: '文件' },
+  ];
+  const result = filterCommands(withGroups, '导出').map(item => item.id);
+  assert.equal(result[0], 'exportText');
+  assert.deepEqual(result.slice(1).sort(), ['pdf', 'png']);
+  assert.ok(scoreCommand(withGroups[0], '导出') > 0);
+});
+
+test('command palette: chinese synonyms hit the command', () => {
+  const withAliases = [
+    { id: 'sidebar', label: '切换文件树 / 大纲', keywords: ['sidebar', '侧栏', '面板'] },
+    { id: 'focus', label: '专注模式', keywords: ['focus'] },
+  ];
+  assert.deepEqual(filterCommands(withAliases, '侧栏').map(item => item.id), ['sidebar']);
+  assert.deepEqual(filterCommands(withAliases, '专注').map(item => item.id), ['focus']);
+});

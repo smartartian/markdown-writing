@@ -57,6 +57,7 @@ const SHORTCUT_DEFINITIONS = {
   paragraph: { label: '正文段落', default: 'Option+Cmd+0', description: '移除标题并恢复正文段落' },
   toggleSource: { label: '切换源码模式', default: 'Cmd+/', description: '在预览和 Markdown 源码之间切换' },
   toggleSidebar: { label: '切换文件树 / 大纲', default: 'Cmd+Shift+B', description: '切换左侧文件树和大纲' },
+  commandPalette: { label: '命令面板', default: 'Cmd+K', description: '搜索并执行任意命令' },
   openSettings: { label: '打开设置', default: 'Cmd+,', description: '打开设置界面' },
   insertMdx: { label: '插入 MDX 组件', default: 'Cmd+Shift+M', description: '插入 MDX 组件模板' },
   insertTable: { label: '插入表格', default: 'Option+Cmd+T', description: '在当前块后插入 Markdown 表格' },
@@ -69,7 +70,7 @@ const SHORTCUT_GROUPS = [
   {
     title: '查找与导航',
     description: '在文档、侧栏和设置之间导航。',
-    keys: ['find', 'replace', 'toggleSidebar', 'openSettings'],
+    keys: ['commandPalette', 'find', 'replace', 'toggleSidebar', 'openSettings'],
   },
   {
     title: '文本格式',

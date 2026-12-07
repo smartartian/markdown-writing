@@ -29,6 +29,7 @@ import {
 import { createCompositionController } from './editor-core/composition/index.js';
 import { createBuiltinCommands } from './editor-core/commands/index.js';
 import { decorateMath } from './markdown/math.js';
+import { filterCommands } from './ui/command-palette/filter.js';
 import { BLOCK_TYPES } from './editor-core/model/types.js';
 import {
   continueList,
@@ -2331,40 +2332,10 @@ function renderHome() {
   lucideIcons();
   hookHomeDropEvents();
 
-  qs('#home-action-new-doc')?.addEventListener('click', async () => {
-    if (!await resolveExternalConflictBeforeNavigation()) return;
-    state.currentDoc = { id: null, name: `${t('main.untitled')}.md` };
-    state.currentContent = '';
-    state.persistedContent = '';
-    state.externalConflictPath = null;
-    state.isDirty = false;
-    state.view = 'editor';
-    renderEditor();
-  });
-
-  qs('#home-action-open-file')?.addEventListener('click', async () => {
-    try {
-      const path = await OpenDocumentFile();
-      if (path) await openDocumentByPath(path);
-    } catch (error) {
-      if (error?.message !== 'canceled') console.error(error);
-    }
-  });
-
-  qs('#home-action-open-folder')?.addEventListener('click', async () => {
-    try {
-      if (!await resolveExternalConflictBeforeNavigation()) return;
-      const dir = await SelectDocumentDir();
-      if (!dir) return;
-      state.docDir = dir;
-      state.docs = (await ListDocuments(dir) || []).filter(d => d.name.endsWith('.md') || d.isDir);
-      state.docTree = await ListDocumentTree(dir) || [];
-      state.view = 'editor';
-      renderEditor();
-    } catch (error) {
-      if (error?.message !== 'canceled') console.error(error);
-    }
-  });
+  // 首页按钮与命令面板共用同一套动作，省得两边行为漂移
+  qs('#home-action-new-doc')?.addEventListener('click', () => { void newDocument(); });
+  qs('#home-action-open-file')?.addEventListener('click', () => { void pickDocument(); });
+  qs('#home-action-open-folder')?.addEventListener('click', () => { void pickWorkspace(); });
 
   qs('#home-recent-list')?.addEventListener('click', async event => {
     const item = event.target.closest('.home-recent-item');
@@ -2414,6 +2385,41 @@ async function initLibrary() {
 // ============================================================
 // 编辑器视图
 // ============================================================
+async function newDocument() {
+  if (!await resolveExternalConflictBeforeNavigation()) return;
+  state.currentDoc = { id: null, name: `${t('main.untitled')}.md` };
+  state.currentContent = '';
+  state.persistedContent = '';
+  state.externalConflictPath = null;
+  state.isDirty = false;
+  state.view = 'editor';
+  renderEditor();
+}
+
+async function pickDocument() {
+  try {
+    const path = await OpenDocumentFile();
+    if (path) await openDocumentByPath(path);
+  } catch (error) {
+    if (error?.message !== 'canceled') console.error(error);
+  }
+}
+
+async function pickWorkspace() {
+  try {
+    if (!await resolveExternalConflictBeforeNavigation()) return;
+    const dir = await SelectDocumentDir();
+    if (!dir) return;
+    state.docDir = dir;
+    state.docs = (await ListDocuments(dir) || []).filter(d => d.name.endsWith('.md') || d.isDir);
+    state.docTree = await ListDocumentTree(dir) || [];
+    state.view = 'editor';
+    renderEditor();
+  } catch (error) {
+    if (error?.message !== 'canceled') console.error(error);
+  }
+}
+
 async function openEditor(doc) {
   if (doc?.path !== state.currentDoc?.path &&
       !await resolveExternalConflictBeforeNavigation()) return false;
@@ -3688,6 +3694,228 @@ function installViewModeRuntime() {
   });
 }
 
+/* ============================================================
+   命令面板（Cmd / Ctrl + K）
+   把散在菜单、状态栏和快捷键表里的动作汇到一处，顺便解决「28 个快捷键没人记得」。
+   面板只负责选和执行，真正的动作仍然是原来那些函数。
+   ============================================================ */
+
+let paletteState = null;
+
+function formatShortcutLabel(raw) {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/Command|Cmd|Meta/g, '⌘')
+    .replace(/Control|Ctrl/g, '⌃')
+    .replace(/Shift/g, '⇧')
+    .replace(/Option|Alt/g, '⌥')
+    .replace(/\+/g, '');
+}
+
+function shortcutHint(key, fallback = '') {
+  try {
+    return formatShortcutLabel(getSetting(`shortcuts.${key}`, fallback));
+  } catch (error) {
+    return formatShortcutLabel(fallback);
+  }
+}
+
+function paletteCommands() {
+  const editing = () => Boolean(state.editorSession) && !isReadOnlyMode();
+  // 写作视图、导出这些动作没有文档时做不了事，统一挡一下并提示，避免「点了没反应」。
+  const needsDoc = run => () => {
+    if (!state.editorSession) {
+      showAppToast(t('palette.needDocument'));
+      return;
+    }
+    run();
+  };
+  const needsEditor = run => () => {
+    if (!editing()) {
+      showAppToast(t('palette.needDocument'));
+      return;
+    }
+    run();
+  };
+  const command = (id, label, run, extra = {}) => ({ id, label, run, ...extra });
+
+  return [
+    // 文件
+    command('file.new', t('main.newDoc'), () => { void newDocument(); }, { group: t('palette.groupFile'), keywords: ['new', 'create'] }),
+    command('file.open', t('main.openFile'), () => { void pickDocument(); }, { group: t('palette.groupFile'), keywords: ['open'] }),
+    command('file.workspace', t('main.openWorkspace'), () => { void pickWorkspace(); }, { group: t('palette.groupFile'), keywords: ['folder', 'workspace'] }),
+    command('file.save', t('shortcut.save.label'), needsDoc(() => { void saveCurrentDoc(false); }), { group: t('palette.groupFile'), shortcut: shortcutHint('save', 'Cmd+S'), keywords: ['save'] }),
+    command('file.saveAs', t('palette.saveAs'), needsDoc(() => { void saveCurrentDoc(true); }), { group: t('palette.groupFile'), keywords: ['save as'] }),
+
+    // 视图
+    command('view.sidebar', t('shortcut.toggleSidebar.label'), () => toggleSidebarPanel(), { group: t('palette.groupView'), shortcut: shortcutHint('toggleSidebar', 'Cmd+Shift+B'), keywords: ['sidebar', '侧栏', '面板', '文件树'] }),
+    command('view.focus', t('main.viewMode.focus'), needsDoc(() => toggleViewMode('focus')), { group: t('palette.groupView'), keywords: ['focus'] }),
+    command('view.typewriter', t('main.viewMode.typewriter'), needsDoc(() => toggleViewMode('typewriter')), { group: t('palette.groupView'), keywords: ['typewriter'] }),
+    command('view.readOnly', t('main.viewMode.readOnly'), needsDoc(() => toggleViewMode('readOnly')), { group: t('palette.groupView'), keywords: ['readonly'] }),
+    command('view.source', t('shortcut.toggleSource.label'), needsEditor(() => toggleSourceMode()), { group: t('palette.groupView'), shortcut: shortcutHint('toggleSource', 'Cmd+/'), keywords: ['source'] }),
+    command('view.find', t('shortcut.find.label'), needsEditor(() => openFindReplace()), { group: t('palette.groupView'), shortcut: shortcutHint('find', 'Cmd+F'), keywords: ['find', 'search'] }),
+    command('view.replace', t('shortcut.replace.label'), needsEditor(() => openFindReplace({ replace: true })), { group: t('palette.groupView'), shortcut: shortcutHint('replace', 'Cmd+H'), keywords: ['replace'] }),
+    command('view.settings', t('shortcut.openSettings.label'), () => setWorkspacePanel('settings'), { group: t('palette.groupView'), shortcut: shortcutHint('openSettings', 'Cmd+,'), keywords: ['settings'] }),
+
+    // 导出
+    command('export.pdf', t('main.export.pdf'), needsDoc(() => { void handleExportWithPlugins('pdf'); }), { group: t('palette.groupExport'), keywords: ['export pdf'] }),
+    command('export.png', t('main.export.png'), needsDoc(() => { void handleExportWithPlugins('png'); }), { group: t('palette.groupExport'), keywords: ['export png'] }),
+    command('export.docx', t('main.export.docx'), needsDoc(() => { void handleExportWithPlugins('docx'); }), { group: t('palette.groupExport'), keywords: ['export word'] }),
+    command('export.txt', t('main.export.txt'), needsDoc(() => { void handleExportWithPlugins('txt'); }), { group: t('palette.groupExport'), keywords: ['export text'] }),
+
+    // 文本格式
+    command('format.bold', t('shortcut.bold.label'), needsEditor(() => executeEditorCommand('toggleStrong')), { group: t('palette.groupFormat'), shortcut: shortcutHint('bold', 'Cmd+B'), keywords: ['bold', 'strong'] }),
+    command('format.italic', t('shortcut.italic.label'), needsEditor(() => executeEditorCommand('toggleEmphasis')), { group: t('palette.groupFormat'), shortcut: shortcutHint('italic', 'Cmd+I'), keywords: ['italic', 'em'] }),
+    command('format.strike', t('shortcut.strike.label'), needsEditor(() => executeEditorCommand('toggleStrike')), { group: t('palette.groupFormat'), shortcut: shortcutHint('strike', 'Cmd+Shift+S'), keywords: ['strike', 'del'] }),
+    command('format.code', t('shortcut.inlineCode.label'), needsEditor(() => executeEditorCommand('toggleInlineCode')), { group: t('palette.groupFormat'), shortcut: shortcutHint('inlineCode', 'Cmd+E'), keywords: ['code'] }),
+    command('format.highlight', t('shortcut.highlight.label'), needsEditor(() => executeEditorCommand('toggleHighlight')), { group: t('palette.groupFormat'), shortcut: shortcutHint('highlight', 'Cmd+Shift+H'), keywords: ['highlight', 'mark'] }),
+    command('format.link', t('shortcut.link.label'), needsEditor(() => executeEditorCommand('insertLink')), { group: t('palette.groupFormat'), shortcut: shortcutHint('link', 'Cmd+Shift+K'), keywords: ['link'] }),
+    command('format.cjk', t('shortcut.formatCjk.label'), needsEditor(() => executeEditorCommand('formatCjk')), { group: t('palette.groupFormat'), shortcut: shortcutHint('formatCjk', 'Option+Cmd+F'), keywords: ['cjk', '排版'] }),
+
+    // 块
+    command('block.h1', t('shortcut.h1.label'), needsEditor(() => executeEditorCommand('setHeading', { level: 1 })), { group: t('palette.groupBlock'), shortcut: shortcutHint('h1', 'Option+Cmd+1'), keywords: ['heading1'] }),
+    command('block.h2', t('shortcut.h2.label'), needsEditor(() => executeEditorCommand('setHeading', { level: 2 })), { group: t('palette.groupBlock'), shortcut: shortcutHint('h2', 'Option+Cmd+2'), keywords: ['heading2'] }),
+    command('block.h3', t('shortcut.h3.label'), needsEditor(() => executeEditorCommand('setHeading', { level: 3 })), { group: t('palette.groupBlock'), shortcut: shortcutHint('h3', 'Option+Cmd+3'), keywords: ['heading3'] }),
+    command('block.paragraph', t('shortcut.paragraph.label'), needsEditor(() => executeEditorCommand('setHeading', { level: 0 })), { group: t('palette.groupBlock'), shortcut: shortcutHint('paragraph', 'Option+Cmd+0'), keywords: ['paragraph'] }),
+    command('block.quote', t('shortcut.quote.label'), needsEditor(() => executeEditorCommand('toggleQuote')), { group: t('palette.groupBlock'), shortcut: shortcutHint('quote', 'Cmd+Alt+Q'), keywords: ['quote', 'blockquote'] }),
+    command('block.ul', t('shortcut.unorderedList.label'), needsEditor(() => executeEditorCommand('toggleUnorderedList')), { group: t('palette.groupBlock'), shortcut: shortcutHint('unorderedList', 'Cmd+Shift+U'), keywords: ['list', 'bullet'] }),
+    command('block.ol', t('shortcut.orderedList.label'), needsEditor(() => executeEditorCommand('toggleOrderedList')), { group: t('palette.groupBlock'), shortcut: shortcutHint('orderedList', 'Cmd+Shift+O'), keywords: ['list', 'number'] }),
+    command('block.task', t('shortcut.taskList.label'), needsEditor(() => executeEditorCommand('toggleTaskList')), { group: t('palette.groupBlock'), shortcut: shortcutHint('taskList', 'Cmd+Shift+T'), keywords: ['task', 'todo'] }),
+    command('block.code', t('shortcut.codeBlock.label'), needsEditor(() => executeEditorCommand('toggleCodeBlock')), { group: t('palette.groupBlock'), shortcut: shortcutHint('codeBlock', 'Cmd+Shift+C'), keywords: ['codeblock'] }),
+    command('block.table', t('shortcut.insertTable.label'), needsEditor(() => executeEditorCommand('insertTable')), { group: t('palette.groupBlock'), shortcut: shortcutHint('insertTable', 'Option+Cmd+T'), keywords: ['table'] }),
+
+    // 编辑
+    command('edit.undo', t('shortcut.undo.label'), needsEditor(() => undoEditor()), { group: t('palette.groupEdit'), shortcut: shortcutHint('undo', 'Cmd+Z'), keywords: ['undo'] }),
+    command('edit.redo', t('shortcut.redo.label'), needsEditor(() => redoEditor()), { group: t('palette.groupEdit'), shortcut: shortcutHint('redo', 'Cmd+Shift+Z'), keywords: ['redo'] }),
+    command('edit.duplicate', t('palette.duplicateBlock'), needsEditor(() => executeEditorCommand('duplicateBlock')), { group: t('palette.groupEdit'), keywords: ['duplicate'] }),
+    command('edit.delete', t('palette.deleteBlock'), needsEditor(() => executeEditorCommand('deleteBlock')), { group: t('palette.groupEdit'), keywords: ['delete block'] }),
+  ];
+}
+
+function closeCommandPalette() {
+  qs('#command-palette')?.remove();
+  paletteState = null;
+}
+
+function renderCommandPalette() {
+  if (!paletteState) return;
+  const list = qs('#command-palette-list');
+  if (!list) return;
+  const { filtered, index, query } = paletteState;
+
+  if (!filtered.length) {
+    list.innerHTML = `<li class="command-palette-empty">${escapeHtml(t('palette.empty'))}</li>`;
+    return;
+  }
+
+  let lastGroup = '';
+  const html = [];
+  filtered.forEach((item, position) => {
+    if (item.group && item.group !== lastGroup) {
+      lastGroup = item.group;
+      html.push(`<li class="command-palette-group" role="presentation">${escapeHtml(item.group)}</li>`);
+    }
+    html.push(`
+      <li class="command-palette-item${position === index ? ' is-active' : ''}" role="option"
+          aria-selected="${position === index}" data-palette-index="${position}">
+        <span class="command-palette-label">${escapeHtml(item.label)}</span>
+        ${item.shortcut ? `<kbd class="command-palette-key">${escapeHtml(item.shortcut)}</kbd>` : ''}
+      </li>`);
+  });
+  list.innerHTML = html.join('');
+
+  const active = list.querySelector('.command-palette-item.is-active');
+  active?.scrollIntoView({ block: 'nearest' });
+  if (query) lucideIcons();
+}
+
+function runPaletteItem(item) {
+  if (!item) return;
+  closeCommandPalette();
+  try {
+    const result = item.run();
+    if (result && typeof result.catch === 'function') {
+      result.catch(error => showAppToast(t('palette.runFailed', { message: error?.message || error }), { error: true }));
+    }
+  } catch (error) {
+    showAppToast(t('palette.runFailed', { message: error?.message || error }), { error: true });
+  }
+}
+
+function openCommandPalette() {
+  if (qs('#command-palette')) {
+    qs('#command-palette-input')?.focus();
+    return;
+  }
+  const commands = paletteCommands();
+  paletteState = { commands, filtered: filterCommands(commands, ''), index: 0, query: '' };
+
+  const overlay = document.createElement('div');
+  overlay.id = 'command-palette';
+  overlay.className = 'command-palette';
+  overlay.innerHTML = `
+    <div class="command-palette-panel" role="dialog" aria-modal="true" aria-label="${escapeHtml(t('palette.title'))}">
+      <input class="command-palette-input" id="command-palette-input" type="text"
+             placeholder="${escapeHtml(t('palette.placeholder'))}" autocomplete="off" spellcheck="false">
+      <ul class="command-palette-list" id="command-palette-list" role="listbox"></ul>
+      <footer class="command-palette-footer">${escapeHtml(t('palette.footer'))}</footer>
+    </div>`;
+  document.body.appendChild(overlay);
+  renderCommandPalette();
+
+  const input = qs('#command-palette-input');
+  input?.focus();
+
+  input?.addEventListener('input', event => {
+    if (!paletteState) return;
+    paletteState.query = event.target.value;
+    paletteState.filtered = filterCommands(paletteState.commands, paletteState.query);
+    paletteState.index = 0;
+    renderCommandPalette();
+  });
+
+  overlay.addEventListener('mousemove', event => {
+    const item = event.target.closest('[data-palette-index]');
+    if (!item || !paletteState) return;
+    const position = Number(item.dataset.paletteIndex);
+    if (position === paletteState.index) return;
+    paletteState.index = position;
+    renderCommandPalette();
+  });
+
+  overlay.addEventListener('click', event => {
+    if (event.target === overlay) {
+      closeCommandPalette();
+      return;
+    }
+    const item = event.target.closest('[data-palette-index]');
+    if (!item || !paletteState) return;
+    runPaletteItem(paletteState.filtered[Number(item.dataset.paletteIndex)]);
+  });
+
+  overlay.addEventListener('keydown', event => {
+    if (!paletteState) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeCommandPalette();
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const total = paletteState.filtered.length;
+      if (!total) return;
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      paletteState.index = (paletteState.index + delta + total) % total;
+      renderCommandPalette();
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      runPaletteItem(paletteState.filtered[paletteState.index]);
+    }
+  });
+}
+
 function hookEditorEvents() {
   // 左侧导航切换
   document.querySelectorAll('[data-workspace-nav]').forEach(item => {
@@ -4628,6 +4856,11 @@ async function init() {
         openFindReplace({ replace: true });
         return;
       }
+    }
+    if (matchesShortcut(e, getSetting('shortcuts.commandPalette', 'Cmd+K'))) {
+      e.preventDefault();
+      openCommandPalette();
+      return;
     }
     if (matchesShortcut(e, getSetting('shortcuts.openSettings', 'Cmd+,'))) {
       e.preventDefault();

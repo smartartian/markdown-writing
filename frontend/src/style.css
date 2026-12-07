@@ -8316,3 +8316,110 @@ select:focus-visible,
   color: #f0a3a3;
   background: rgba(160, 60, 60, 0.18);
 }
+
+/* ============================================================
+   命令面板
+   浮在正文上方的一层，本身不参与编辑器布局，所以用 fixed + 半透明遮罩。
+   ============================================================ */
+
+.command-palette {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(24, 26, 30, 0.28);
+  backdrop-filter: blur(2px);
+}
+
+.command-palette-panel {
+  width: min(560px, calc(100vw - 48px));
+  max-height: 62vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--border, #e2e2e6);
+  background: var(--surface, #fff);
+  box-shadow: 0 24px 60px rgba(20, 24, 32, 0.22);
+  overflow: hidden;
+}
+
+.command-palette-input {
+  height: 46px;
+  padding: 0 16px;
+  border: 0;
+  border-bottom: 1px solid var(--border, #eceef1);
+  background: transparent;
+  color: var(--foreground, #202328);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.command-palette-list {
+  flex: 1;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.command-palette-group {
+  padding: 8px 10px 4px;
+  color: var(--muted-foreground, #8b9098);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.command-palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--foreground, #23262b);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.command-palette-item.is-active {
+  background: var(--accent-soft, #eef3ff);
+  color: var(--primary, #2f63d8);
+}
+
+.command-palette-key {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--border, #e2e2e6);
+  border-radius: 5px;
+  color: var(--muted-foreground, #8b9098);
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.command-palette-empty {
+  padding: 18px 12px;
+  color: var(--muted-foreground, #8b9098);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.command-palette-footer {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border, #eceef1);
+  color: var(--muted-foreground, #8b9098);
+  font-size: 11px;
+}
+
+[data-theme-variant="dark"] .command-palette {
+  background: rgba(6, 8, 12, 0.46);
+}
+
+[data-theme-variant="dark"] .command-palette-item.is-active {
+  background: rgba(90, 132, 232, 0.18);
+}
