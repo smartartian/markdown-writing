@@ -141,6 +141,12 @@ async function checkForUpdate() {
         native: true,
       };
     } catch (error) {
+      const message = String((error && (error.message || error)) || '');
+      // 仓库还没有发布过带 latest.json 的版本时，updater 会因取不到清单而报错，
+      // 这种情况按“尚无发布版本”处理，别让用户以为网络坏了。
+      if (/404|not[ _-]?found|could not fetch/i.test(message)) {
+        return { latest: null, current: APP_VERSION, hasUpdate: false, noRelease: true };
+      }
       return { error: '无法获取更新信息' };
     }
   }
