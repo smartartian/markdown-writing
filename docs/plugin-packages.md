@@ -1,16 +1,17 @@
 # User Plugin Packages
 
-Markdown Writing supports trusted local single-file Lattice plugins.
+Prime Mark supports trusted local single-file Lattice plugins.
 
 ## Location
 
 ```text
-macOS: ~/Library/Application Support/md-editor-desktop/plugins
-Windows: %AppData%/md-editor-desktop/plugins
-Linux: ~/.config/md-editor-desktop/plugins
+macOS: ~/Library/Application Support/Prime Mark/plugins
+Windows: %AppData%/Prime Mark/plugins
+Linux: ~/.config/Prime Mark/plugins
 ```
 
-The exact directory is available from `Plugins & Status > Open Folder`.
+The exact directory is available from `Plugins & Status > Open Folder`. Plugin files created
+under the old `md-editor-desktop` directory are moved to `Prime Mark` on first launch after the rename.
 
 ## Package Format
 

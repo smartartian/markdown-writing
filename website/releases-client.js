@@ -3,7 +3,7 @@ export const RELEASES_URL = `https://github.com/${REPO}/releases`;
 export const TARGET_PLATFORM = 'mac-arm64';
 
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=20`;
-const CACHE_KEY = `markdown-writing-releases:${REPO}`;
+const CACHE_KEY = `primemark-releases:${REPO}`;
 const CACHE_TTL = 10 * 60 * 1000;
 
 function readCache() {

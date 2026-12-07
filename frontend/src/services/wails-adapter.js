@@ -6,8 +6,11 @@ export const wailsAdapter = {
   listDocuments: dir => WailsApp.ListDocuments(dir),
   listDocumentTree: dir => WailsApp.ListDocumentTree(dir),
   readDocument: path => WailsApp.ReadDocument(path),
+  openRecentDocument: path => WailsApp.OpenRecentDocument(path),
   readImageAsset: (documentPath, imageDir, source) => WailsApp.ReadImageAsset(documentPath, imageDir, source),
   writeDocument: (path, content) => WailsApp.WriteDocument(path, content),
+  writeDocumentIfUnchanged: (path, expectedContent, content) =>
+    WailsApp.WriteDocumentIfUnchanged(path, expectedContent, content),
   writeImageAsset: (documentPath, imageDir, fileName, data) => WailsApp.WriteImageAsset(documentPath, imageDir, fileName, data),
   createDocument: (dir, name) => WailsApp.CreateDocument(dir, name),
   deleteDocument: path => WailsApp.DeleteDocument(path),
@@ -19,10 +22,14 @@ export const wailsAdapter = {
   openDocumentFile: () => WailsApp.OpenDocumentFile(),
   acceptDroppedDocument: path => WailsApp.AcceptDroppedDocument(path),
   acceptBrowserDroppedDocument: async () => null,
-  saveDocumentAs: content => WailsApp.SaveDocumentAs(content),
+  saveDocumentAs: (content, avoidPath = '') => avoidPath
+    ? WailsApp.SaveDocumentAsAvoidingPath(content, avoidPath)
+    : WailsApp.SaveDocumentAs(content),
   saveExportFile: (defaultName, content, encoding) => WailsApp.SaveExportFile(defaultName, content, encoding),
   addRecentFile: (path, name) => WailsApp.AddRecentFile(path, name),
   listRecentFiles: limit => WailsApp.ListRecentFiles(limit),
+  removeRecentFile: path => WailsApp.RemoveRecentFile(path),
+  searchDocuments: (query, limit) => WailsApp.SearchDocuments(query, limit),
   getAppState: () => WailsApp.GetAppState(),
   getAppVersion: () => WailsApp.GetAppVersion(),
   getApplicationIconContentRatio: () => WailsApp.GetApplicationIconContentRatio(),

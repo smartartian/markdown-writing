@@ -93,6 +93,30 @@ test('matchesShortcut: slash-key shortcuts keep the final key', () => {
 });
 });
 
+test('matchesShortcut: Option chords fall back to physical key on macOS', () => {
+  // macOS 按住 Option 时 key 会变成特殊字符，标题/段落/表格这类组合键必须靠 code 认。
+  assert.equal(matchesShortcut({
+    key: '¡', code: 'Digit1', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false,
+  }, 'Option+Cmd+1'), true);
+  assert.equal(matchesShortcut({
+    key: '†', code: 'KeyT', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false,
+  }, 'Option+Cmd+T'), true);
+  assert.equal(matchesShortcut({
+    key: '¡', code: 'Digit1', metaKey: true, ctrlKey: false, altKey: true, shiftKey: true,
+  }, 'Option+Cmd+1'), false);
+  assert.equal(matchesShortcut({
+    key: '1', code: 'Digit1', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false,
+  }, 'Option+Cmd+1'), false);
+});
+
+test('settings: quote shortcut avoids the macOS logout chord', () => {
+  // Cmd+Shift+Q 是 macOS 的「注销」，引用块必须换一个不冲突的默认键。
+  assert.equal(DEFAULT_SETTINGS.shortcuts.quote, 'Cmd+Alt+Q');
+  assert.equal(matchesShortcut({
+    key: 'œ', code: 'KeyQ', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false,
+  }, 'Cmd+Alt+Q'), true);
+});
+
 test('settings: search query matching is case-insensitive and token based', () => {
   assert.equal(matchesSettingsQuery('应用图标 logo icon dock', ''), true);
   assert.equal(matchesSettingsQuery('应用图标 logo icon dock', '   '), true);

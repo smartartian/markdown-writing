@@ -30,7 +30,7 @@ After building the macOS app, create an installer with:
 ./build/create-installer-dmg.sh
 ```
 
-The script writes `build/bin/Markdown Writing-Installer.dmg`. Override
+The script writes `build/bin/Prime Mark-Installer.dmg`. Override
 `OUTPUT_DMG` and `VOLUME_NAME` when a release needs specific names.
 
 ## Windows

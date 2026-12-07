@@ -4,9 +4,22 @@ const browserFiles = new Map();
 const browserRecycle = [];
 const browserFileHandles = new Map();
 const browserDirectoryHandles = new Map();
-const BROWSER_THEMES_KEY = 'md_editor_user_themes';
-const BROWSER_PLUGINS_KEY = 'md_editor_user_plugins';
-const BROWSER_SETTINGS_KEY = 'md_editor_app_settings';
+const BROWSER_THEMES_KEY = 'primemark_user_themes';
+const BROWSER_PLUGINS_KEY = 'primemark_user_plugins';
+const BROWSER_SETTINGS_KEY = 'primemark_app_settings';
+// 浏览器模式下的数据以前存在 md_editor_* 键里，读取时兼容一次，写回统一用新键。
+const LEGACY_BROWSER_KEYS = {
+  [BROWSER_THEMES_KEY]: 'md_editor_user_themes',
+  [BROWSER_PLUGINS_KEY]: 'md_editor_user_plugins',
+  [BROWSER_SETTINGS_KEY]: 'md_editor_app_settings',
+};
+
+function readStoredValue(key) {
+  const value = localStorage.getItem(key);
+  if (value !== null) return value;
+  const legacyKey = LEGACY_BROWSER_KEYS[key];
+  return legacyKey ? localStorage.getItem(legacyKey) : null;
+}
 let browserFileInput = null;
 let browserRootDir = '';
 
@@ -199,6 +212,20 @@ async function writeDocument(path, content) {
   await writeBrowserFile(path, content);
 }
 
+async function writeDocumentIfUnchanged(path, expectedContent, content) {
+  const handle = browserFileHandles.get(path);
+  if (handle) {
+    const diskFile = await handle.getFile();
+    const diskContent = await diskFile.text();
+    if (diskContent !== expectedContent) {
+      throw new Error('DOCUMENT_EXTERNALLY_MODIFIED');
+    }
+  } else if (browserFiles.has(path) && browserFiles.get(path).content !== expectedContent) {
+    throw new Error('DOCUMENT_EXTERNALLY_MODIFIED');
+  }
+  await writeDocument(path, content);
+}
+
 function writeImageAsset(_documentPath, _imageDir, fileName, data) {
   const extension = String(fileName || '').split('.').pop().toLowerCase();
   const mimeTypes = {
@@ -335,7 +362,7 @@ async function acceptBrowserDroppedDocument(file) {
   };
 }
 
-async function saveDocumentAs(content) {
+async function saveDocumentAs(content, avoidPath = '') {
   let name = '未命名.md';
   let handle = null;
   if (supportsSaveFilePicker()) {
@@ -351,6 +378,9 @@ async function saveDocumentAs(content) {
     }
   }
   const path = '/' + name;
+  if (avoidPath && path === avoidPath) {
+    throw new Error('cannot save a conflicted draft over the original external file');
+  }
   browserFiles.set(path, createBrowserFile(name, path, content));
   if (handle) {
     browserFileHandles.set(path, handle);
@@ -378,7 +408,7 @@ function listRecycleBin() {
 
 function listUserThemes() {
   try {
-    const raw = localStorage.getItem(BROWSER_THEMES_KEY);
+    const raw = readStoredValue(BROWSER_THEMES_KEY);
     return raw ? JSON.parse(raw) : {};
   } catch (error) {
     return {};
@@ -400,7 +430,7 @@ function deleteUserTheme(id) {
 
 function listUserPlugins() {
   try {
-    const raw = localStorage.getItem(BROWSER_PLUGINS_KEY);
+    const raw = readStoredValue(BROWSER_PLUGINS_KEY);
     return raw ? JSON.parse(raw) : {};
   } catch (error) {
     return {};
@@ -422,7 +452,7 @@ function deleteUserPlugin(id) {
 
 function loadBrowserAppSettings() {
   try {
-    const raw = localStorage.getItem(BROWSER_SETTINGS_KEY);
+    const raw = readStoredValue(BROWSER_SETTINGS_KEY);
     return raw ? JSON.parse(raw) : {};
   } catch (error) {
     return {};
@@ -441,8 +471,10 @@ export const browserAdapter = {
   listDocuments,
   listDocumentTree,
   readDocument,
+  openRecentDocument: readDocument,
   readImageAsset,
   writeDocument,
+  writeDocumentIfUnchanged,
   writeImageAsset,
   createDocument,
   deleteDocument,
@@ -458,23 +490,31 @@ export const browserAdapter = {
   saveExportFile: async () => null,
   addRecentFile: async () => {},
   listRecentFiles: async () => [],
+  removeRecentFile: async () => {},
+  // 浏览器预览没有本地索引，搜索恒为空结果；界面据此提示“仅桌面版支持全文搜索”。
+  searchDocuments: async () => ({ total: 0, hits: [], unsupported: true }),
   getAppState: async () => null,
   getAppVersion: async () => APP_VERSION,
   saveAppSetting: async (key, value) => saveBrowserAppSetting(key, value),
   loadAppSettings: async () => loadBrowserAppSettings(),
-  getThemesDirectory: async () => 'Browser localStorage: md_editor_user_themes',
+  getThemesDirectory: async () => 'Browser localStorage: primemark_user_themes',
   listUserThemes: async () => listUserThemes(),
   saveUserTheme: async (id, content) => saveUserTheme(id, content),
   deleteUserTheme: async id => deleteUserTheme(id),
   revealThemesDirectory: async () => {},
-  getUserPluginsDirectory: async () => 'Browser localStorage: md_editor_user_plugins',
+  getUserPluginsDirectory: async () => 'Browser localStorage: primemark_user_plugins',
   listUserPlugins: async () => listUserPlugins(),
   saveUserPlugin: async (id, content) => saveUserPlugin(id, content),
   deleteUserPlugin: async id => deleteUserPlugin(id),
   revealUserPluginsDirectory: async () => {},
-  saveRecoveryState: async payload => localStorage.setItem('md_editor_recovery', payload),
-  loadRecoveryState: async () => localStorage.getItem('md_editor_recovery') || '',
-  clearRecoveryState: async () => localStorage.removeItem('md_editor_recovery'),
+  saveRecoveryState: async payload => localStorage.setItem('primemark_recovery', payload),
+  loadRecoveryState: async () => readStoredValue('primemark_recovery')
+    || localStorage.getItem('md_editor_recovery')
+    || '',
+  clearRecoveryState: async () => {
+    localStorage.removeItem('primemark_recovery');
+    localStorage.removeItem('md_editor_recovery');
+  },
   // 浏览器预览没有程序坞：不设置应用图标，缩进比例也交给 brand.js 的兜底值。
   setApplicationIcon: async () => false,
   setPendingChanges: async () => {},

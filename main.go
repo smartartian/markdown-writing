@@ -36,7 +36,7 @@ func main() {
 	windowWidth, windowHeight := app.WindowSize()
 
 	err := wails.Run(&options.App{
-		Title:     "Markdown Writing",
+		Title:     "Prime Mark",
 		Width:     windowWidth,
 		Height:    windowHeight,
 		MinWidth:  minWindowWidth,

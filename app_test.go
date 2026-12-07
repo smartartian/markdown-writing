@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,6 +104,52 @@ func TestAtomicWriteFile(t *testing.T) {
 		if strings.Contains(entry.Name(), ".tmp-") {
 			t.Fatalf("temporary file left behind: %s", entry.Name())
 		}
+	}
+}
+
+func TestWriteDocumentIfUnchanged(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "note.md")
+	app := &App{allowed: make(map[string]struct{})}
+	app.setDocumentRoot(root)
+	baseline := "# Original\n"
+	if err := os.WriteFile(path, []byte(baseline), 0644); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	if err := app.WriteDocumentIfUnchanged(path, baseline, "# Local edit\n"); err != nil {
+		t.Fatalf("WriteDocumentIfUnchanged with matching baseline: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read local edit: %v", err)
+	}
+	if string(data) != "# Local edit\n" {
+		t.Fatalf("content = %q; want local edit", data)
+	}
+}
+
+func TestWriteDocumentIfUnchangedRejectsExternalModification(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "note.md")
+	app := &App{allowed: make(map[string]struct{})}
+	app.setDocumentRoot(root)
+	baseline := "# Original\n"
+	external := "# External edit\n"
+	if err := os.WriteFile(path, []byte(external), 0644); err != nil {
+		t.Fatalf("write external version: %v", err)
+	}
+
+	err := app.WriteDocumentIfUnchanged(path, baseline, "# Local edit\n")
+	if !errors.Is(err, ErrExternalModification) {
+		t.Fatalf("error = %v; want ErrExternalModification", err)
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatalf("read after rejected save: %v", readErr)
+	}
+	if string(data) != external {
+		t.Fatalf("external content was overwritten: %q", data)
 	}
 }
 

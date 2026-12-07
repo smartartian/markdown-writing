@@ -1,5 +1,80 @@
 # Changelog
 
+## 0.0.6 - 2026-12-07
+
+Editor reliability release. Every editable operation in the visual editor was regression-tested on a real install, and the structural and formatting commands now actually work on macOS.
+
+### Changed
+
+- Updated application version metadata to `0.0.6`.
+
+### Fixed
+
+- Lists: pressing Enter inside an item splits the line inside the block instead of splitting the block, so numbering and nesting survive; Tab and Shift+Tab indent and outdent through `editor-core/lists.js`, with the indent width derived from the parent item's content column; pasting a whole list line no longer leaves a trailing empty item.
+- Block editing: Backspace at the start of a block merges it into the previous block, skipping the blank separator; Backspace in an empty block removes the block; undo rebuilds a removed block from the document model instead of leaving the document unparsable; duplicating a block keeps the blank lines around it.
+- Structure shortcuts existed only on the hidden source textarea, so the rendered editor had no way to run them; they are now handled in the rendered editor as well.
+- Shortcuts containing Option never matched on macOS because `event.key` turns into a special character; matching now falls back to the physical key code.
+- Applying an inline format a second time removed nothing and produced doubled markers such as `====`; the command now toggles off.
+- Formatting a selected range no longer swallows the selection; the whole anchor/head range is applied.
+- Source mode: switching back left every block read-only; the block you were on is re-activated. Tab in source mode indents instead of moving focus out of the editor.
+- Table and MDX inserts were pasted into the current block; they now become their own blocks, with correct blank-line spacing. Code fences no longer gain an extra blank line, and un-fencing no longer glues the next paragraph on.
+- MDX components rendered as blank blocks; they now render as text blocks and survive editing instead of being rewritten into fenced code.
+- Quote default shortcut changed from `Cmd+Shift+Q` (taken by macOS log out) to `Cmd+Alt+Q`, and Link from `Cmd+K` (intercepted by WebKit) to `Cmd+Shift+K`; stored shortcuts are migrated.
+
+### Known limitations
+
+- Shift+Enter inside a list item does not insert a soft line break: the rendered-to-Markdown pipeline has no rich-text state to keep an empty continuation line.
+
+## 0.0.5 - 2026-12-06
+
+Product rename: the application is now **Prime Mark**. This release also adds the Rust sidecar that powers full-text search.
+
+### Changed
+
+- Updated application and website version metadata to `0.0.5`.
+
+- The product name is Prime Mark everywhere: window title, welcome page, settings preview, `Prime Mark.app`, DMG and installer scripts, release workflow, official website, and documentation.
+- Bundle identifier is now `com.smartartian.primemark` (development builds use `com.smartartian.primemark.dev`), and the Go module is `primemark`.
+- Application data lives in `<user-config>/Prime Mark/` with `primemark.db`. On first launch the old `<user-config>/md-editor-desktop/` directory is moved there and `markdown-writing.db` is renamed to `primemark.db`.
+- Browser-preview storage uses the `primemark_*` namespace; existing `md_editor_*` values are still read once.
+- Website release cache and language preference keys moved to `primemark-*` / `primemark-site-language`, with legacy keys still read.
+
+### Note
+
+- The GitHub repository slug is unchanged, so release and download URLs keep pointing at `smartartian/Markdown-writing`.
+
+### Added
+
+- Rust sidecar `primemark-core`（`core/`）：通过 stdin/stdout 的 JSON 行协议，为主进程提供全文索引与检索（tantivy，中文按字＋二元组切分，带高亮片段）、Markdown 结构化解析（标题大纲与统计）、图片缩略图（等比缩放到指定尺寸，输出 PNG/WebP）以及 Markdown → HTML 导出。
+- Go 侧 `coresidecar.go`：懒启动、20 秒超时后自动重启、随主进程退出；新增 `SearchDocuments`、`SyncSearchIndex`、`DocumentOutline`、`CorePing`。索引只建在用户已授权的文档根下，落盘在 `<user-config>/Prime Mark/search-index/`。
+- `build/build-core.sh` 在 `wails build` 之后把 sidecar 放进应用包并重做 adhoc 签名；CI 增加 `core` 任务，编译 sidecar 后跑 Go 集成测试。
+- 增量索引按 `mtime + 体积` 比对，只重解析变化的文件；索引与服务全部在本地，不上传内容。
+- 侧栏搜索框改为全文检索：输入即检索当前工作区，结果同时覆盖文件名与正文，按相关度混排，每条显示文件名、相对目录与两行高亮片段；回车打开第一条，Esc 恢复文件树。文件名过滤逻辑已并入该列表。
+- Windows 版 sidecar 需要在 Windows runner 上编译，暂未接入发布流水线。
+
+### Fixed
+
+- Recent Files no longer lists documents that have been moved or deleted. Opening one that disappears shows a clear error instead of doing nothing.
+- Opening a document from Recent Files now switches the workspace to that document's folder, so the sidebar file tree lists its files instead of staying empty.
+- The DMG installer no longer carries a `.fseventsd` folder, so the disk image shows only the app and the Applications link.
+- Icons in the DMG window sit in the middle of the dashed background slots again, and the footer tagline now reads `Prime Mark · Local-first Markdown writing`.
+
+## 0.0.4 - 2026-12-05
+
+Workspace safety and document-workflow maintenance release.
+
+### Changed
+
+- Updated application and website version metadata to `0.0.4`.
+- Added coverage for external-modification conflicts, safe-save adapters, welcome-page draft protection, and application-modal dialogs.
+
+### Fixed
+
+- Recent-file, rename, recycle-bin, and external-modification conflict flows now preserve pending drafts and require confirmation before potentially destructive navigation.
+- Saving uses revision-aware conflict detection and safe-save handling, including compatible storage plugins.
+- Welcome-page navigation no longer discards an unsaved draft when opening another document.
+- TXT export preserves underscores inside words while still removing Markdown emphasis markers.
+
 ## 0.0.3 - 2026-09-23
 
 Editor interaction release: paste, typing, block operations, task lists, and window handling.

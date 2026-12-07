@@ -6,7 +6,9 @@ export function createFileTreeModule({
   lucideIcons,
   openEditor,
   saveCurrentDoc,
+  resolveConflictBeforeNavigation = async () => true,
   onCurrentDocumentDeleted,
+  showAlert = async message => { console.error(message); },
   t = key => key,
 }) {
   let dialogElement = null;
@@ -178,7 +180,7 @@ export function createFileTreeModule({
       const result = await storage.revealDocument(path);
       if (result === false) throw new Error('unsupported');
     } catch (error) {
-      alert(t('fileTree.revealFailed', { message: error?.message || error }));
+      await showAlert(t('fileTree.revealFailed', { message: error?.message || error }));
     }
   }
 
@@ -332,7 +334,9 @@ export function createFileTreeModule({
       await openFolder();
       if (!state.docDir) return;
     }
+    if (!await resolveConflictBeforeNavigation()) return false;
     await saveCurrentDoc();
+    if (state.isDirty) return false;
     const targetDir = dirPath || state.docDir;
     const result = await openTextDialog({
       title: t('fileTree.newFile'),
@@ -347,10 +351,12 @@ export function createFileTreeModule({
       if (!document) throw new Error(t('fileTree.alreadyExists'));
       if (targetDir !== state.docDir) state.expandedDirs.add(targetDir);
       await refreshFileTree();
-      await openEditor(document);
+      return await openEditor(document);
     } catch (error) {
-      alert(t('fileTree.createFailed', { message: error?.message || error }));
+      await showAlert(t('fileTree.createFailed', { message: error?.message || error }));
+      return false;
     }
+    return false;
   }
 
   function startInlineRename(path, itemElement) {
@@ -395,11 +401,21 @@ export function createFileTreeModule({
           await openEditor(renamed);
         }
       } catch (error) {
+        const rawMessage = String(error?.message || error);
+        const message = rawMessage.includes('destination already exists')
+          ? t('fileTree.alreadyExists')
+          : rawMessage.includes('only .md files can be created by renaming')
+            ? t('fileTree.mdOnly')
+            : rawMessage.includes('hidden files cannot be created by renaming')
+              ? t('fileTree.hiddenFile')
+              : rawMessage;
+        input.disabled = true;
+        await showAlert(t('fileTree.renameFailed', { message }));
+        if (!input.isConnected) return;
         finished = false;
         input.disabled = false;
         input.focus();
         input.select();
-        alert(t('fileTree.renameFailed', { message: error?.message || error }));
       }
     };
 
@@ -419,16 +435,28 @@ export function createFileTreeModule({
   }
 
   async function renameFile(path) {
+    if (state.externalConflictPath === path) {
+      await showAlert(t('main.externalConflictRenameBlocked'));
+      return false;
+    }
+    if (!await resolveConflictBeforeNavigation()) return false;
     const itemElement = document.querySelector(`.file-item-file[data-path="${CSS.escape(path)}"]`);
     if (itemElement) {
       await saveCurrentDoc();
+      if (state.isDirty) return false;
       startInlineRename(path, itemElement);
+      return true;
     }
+    return false;
   }
 
   async function deleteFile(path) {
     const node = findDocByPath(state.docTree, path);
     if (!node) return;
+    if (state.externalConflictPath === path) {
+      await showAlert(t('main.externalConflictDeleteBlocked'));
+      return;
+    }
     const result = await openTextDialog({
       title: t('fileTree.deleteFile'),
       description: t('fileTree.deleteFileDesc', { name: node.name }),
@@ -447,7 +475,7 @@ export function createFileTreeModule({
         await refreshFileTree();
       }
     } catch (error) {
-      alert(t('fileTree.deleteFailed', { message: error?.message || error }));
+      await showAlert(t('fileTree.deleteFailed', { message: error?.message || error }));
     }
   }
 
@@ -485,17 +513,15 @@ export function createFileTreeModule({
     if (action === 'open') {
       const doc = findDocByPath(state.docTree, path);
       if (doc && doc.path !== state.currentDoc?.path) {
+        if (!await resolveConflictBeforeNavigation()) return;
         await saveCurrentDoc();
+        if (state.isDirty) return;
         await openEditor(doc);
       }
       return;
     }
     if (action === 'rename') {
-      const itemElement = document.querySelector(`.file-item-file[data-path="${CSS.escape(path)}"]`);
-      if (itemElement) {
-        await saveCurrentDoc();
-        startInlineRename(path, itemElement);
-      }
+      await renameFile(path);
       return;
     }
     if (action === 'reveal' && !isDir) {
@@ -508,10 +534,12 @@ export function createFileTreeModule({
   }
 
   async function openFolder() {
+    if (!await resolveConflictBeforeNavigation()) return false;
     await saveCurrentDoc();
+    if (state.isDirty) return false;
     try {
       const dir = await storage.selectDocumentDir();
-      if (!dir) return;
+      if (!dir) return false;
       state.docDir = dir;
       state.expandedDirs.clear();
       try {
@@ -526,8 +554,10 @@ export function createFileTreeModule({
         state.docs = [];
       }
       renderFileTreeNav();
+      return true;
     } catch (error) {
       if (error && error.message !== 'canceled') console.error(error);
+      return false;
     }
   }
 
@@ -569,13 +599,14 @@ export function createFileTreeModule({
       && event.target.closest('.file-item-name')
     ) {
       event.preventDefault();
-      await saveCurrentDoc();
-      startInlineRename(path, element);
+      await renameFile(path);
       return;
     }
     if (doc && doc.path !== state.currentDoc?.path) {
+      if (!await resolveConflictBeforeNavigation()) return;
       await saveCurrentDoc();
-      void openEditor(doc);
+      if (state.isDirty) return;
+      await openEditor(doc);
     }
   }
 
@@ -590,7 +621,7 @@ export function createFileTreeModule({
       const path = element.dataset.path;
       if (!path) return;
       event.preventDefault();
-      void saveCurrentDoc().then(() => startInlineRename(path, element));
+      void renameFile(path);
     });
     nav.addEventListener('contextmenu', event => {
       const element = event.target.closest('.file-item');
@@ -632,5 +663,8 @@ export function createFileTreeModule({
     renderFileTreeNav,
     hookFileTreeEvents,
     revealActiveFileInTree,
+    createFile,
+    renameFile,
+    openFolder,
   };
 }

@@ -1,4 +1,4 @@
-module md-editor-desktop
+module primemark
 
 go 1.23.0
 

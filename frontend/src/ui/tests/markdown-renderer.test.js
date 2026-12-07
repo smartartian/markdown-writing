@@ -36,3 +36,15 @@ test('markdown renderer supports percentage image widths', () => {
   assert.match(html, /<img src="\.\/assets\/preview\.png" alt="Preview"/);
   assert.match(html, /data-md-width="45%"/);
 });
+
+test('markdown renderer shows single-line MDX components as text', () => {
+  const html = renderer.render('<Component />');
+
+  // 当 HTML 处理会被清洗掉，块变成空白，必须按等宽文本显示原文
+  assert.match(html, /class="mdx-block"/);
+  assert.match(html, /&lt;Component \/&gt;/);
+  // 组件后面跟着文字时也要整段按原文显示，否则组件标签会被清洗掉、只剩尾巴
+  assert.match(renderer.render('<Component />x'), /&lt;Component \/&gt;x/);
+  // 普通小写内联 HTML 不受影响
+  assert.equal(renderer.render('<div>inline</div>').includes('mdx-block'), false);
+});

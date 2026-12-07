@@ -92,6 +92,11 @@ export function createAppPluginRuntime({
 } = {}) {
   const listeners = new Set();
   const logs = [];
+  const runtimeWorkspaceService = { ...workspaceService };
+  const nativeWorkspaceMethods = new Map(
+    ['readDocument', 'writeDocument', 'writeDocumentIfUnchanged']
+      .map(method => [method, runtimeWorkspaceService[method]]),
+  );
   const builtInPlugins = [
     pluginDefinition({
       id: 'desktop-host',
@@ -121,7 +126,7 @@ export function createAppPluginRuntime({
       layer: 'business',
       inject: ['host'],
       protected: true,
-      provides: { workspace: workspaceService },
+      provides: { workspace: runtimeWorkspaceService },
     }),
     pluginDefinition({
       id: 'document-store',
@@ -220,10 +225,26 @@ export function createAppPluginRuntime({
     context = new Context();
     startError = null;
 
+    for (const [method, nativeMethod] of nativeWorkspaceMethods) {
+      runtimeWorkspaceService[method] = nativeMethod;
+    }
     for (const plugin of builtInPlugins) context.plugin(plugin);
+    const workspace = context.getService('workspace');
+    const workspaceMethodNames = ['readDocument', 'writeDocument', 'writeDocumentIfUnchanged'];
+    const workspaceSnapshot = new Map(
+      workspaceMethodNames.map(method => [method, workspace?.[method]]),
+    );
     for (const pkg of userPackages.values()) {
       try {
         context.plugin(compileUserPlugin(pkg));
+        if (preferences[pkg.id] === false && workspace) {
+          // A disabled plugin still activates temporarily so it appears in the
+          // inventory. Undo direct workspace mutations before later plugins
+          // and the persisted disable pass observe the shared service.
+          for (const method of workspaceMethodNames) {
+            workspace[method] = workspaceSnapshot.get(method);
+          }
+        }
         appendLog('info', pkg.id, `已加载用户插件 v${pkg.version}`);
       } catch (error) {
         appendLog('error', pkg.id, '用户插件注册失败', error.message || String(error));
@@ -327,6 +348,15 @@ export function createAppPluginRuntime({
     };
   }
 
+  function workspaceMethodsWereMutated() {
+    const workspace = context?.getService('workspace');
+    if (!workspace) return false;
+    return [...nativeWorkspaceMethods.entries()].some(
+      ([method, nativeMethod]) => typeof workspace[method] === 'function'
+        && workspace[method] !== nativeMethod,
+    );
+  }
+
   async function performAction(action, pluginId) {
     await start();
     const manager = context?.getService('pluginManager');
@@ -346,6 +376,13 @@ export function createAppPluginRuntime({
       if (pluginBeforeAction && !pluginBeforeAction.protected && (action === 'enable' || action === 'disable')) {
         preferences[pluginId] = action === 'enable';
         await persistPreferences();
+      }
+      // Trusted plugins may mutate an injected service object directly. Lattice
+      // only disposes services they provide, so rebuild if workspace methods
+      // were replaced and did not restore themselves during disable.
+      if (action === 'disable' && workspaceMethodsWereMutated()) {
+        appendLog('warning', pluginId, '检测到工作区保存方法残留，正在重建插件运行时');
+        await rebuild();
       }
       appendLog('success', pluginId, `操作完成: ${action}`, inventory?.get(pluginId)?.status || '');
       notify();

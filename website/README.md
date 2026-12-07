@@ -1,6 +1,6 @@
-# Markdown Writing Website
+# Prime Mark Website
 
-Static bilingual official website for Markdown Writing. The site has no
+Static bilingual official website for Prime Mark. The site has no
 runtime dependencies: Lucide, the brand assets, and cached release data are
 served locally. Chinese and English copy is selected from the browser language
 and can be changed with the header language switch.

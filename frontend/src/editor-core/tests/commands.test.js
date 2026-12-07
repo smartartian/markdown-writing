@@ -40,6 +40,40 @@ test('commands: insert table after current block', () => {
   const commands = createBuiltinCommands();
   commands.execute('insertTable', { session });
   assert.match(session.document.toMarkdown(), /\n\n\| 列 1 \| 列 2 \|/);
+  // 表格必须是独立块：塞进上一块会让表格和正文粘成一块，前后空行也会错位。
+  assert.equal(session.document.toMarkdown(),
+    'text\n\n| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n');
+  assert.equal(session.document.blocks.filter(block => !block.attrs?.separator).length, 2);
+  assert.equal(session.selection.anchor.blockId !== 'a', true);
+});
+
+test('commands: insert table keeps one blank line before and after', () => {
+  const document = MarkdownDocument.fromBlocks([
+    createBlock({ id: 'a', raw: 'text' }),
+    createBlock({ id: 'blank', type: 'raw', raw: '\n\n', attrs: { separator: true } }),
+    createBlock({ id: 'b', raw: 'next' }),
+  ]);
+  const session = createEditorSession(document, collapsedSelection('a', 4));
+  const commands = createBuiltinCommands();
+  commands.execute('insertTable', { session });
+  // 前后各一个空行，且不能出现连续空行：表格上下都要和正文隔开
+  assert.equal(session.document.toMarkdown(),
+    'text\n\n| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n\nnext');
+  const separators = session.document.blocks.filter(block => block.attrs?.separator);
+  assert.equal(separators.length, 2);
+});
+
+test('commands: duplicate block leaves a blank line before the next block', () => {
+  const document = MarkdownDocument.fromBlocks([
+    createBlock({ id: 'a', raw: 'AAA' }),
+    createBlock({ id: 'blank', type: 'raw', raw: '\n\n', attrs: { separator: true } }),
+    createBlock({ id: 'b', raw: 'BBB' }),
+  ]);
+  const session = createEditorSession(document, collapsedSelection('a', 3));
+  const commands = createBuiltinCommands();
+  commands.execute('duplicateBlock', { session });
+  // 副本必须自成一段，不能和下面那段挤在同一个段落里
+  assert.equal(session.document.toMarkdown(), 'AAA\n\nAAA\n\nBBB');
 });
 
 test('commands: duplicate, move and delete blocks', () => {
@@ -51,9 +85,11 @@ test('commands: duplicate, move and delete blocks', () => {
   const commands = createBuiltinCommands();
   commands.execute('duplicateBlock', { session });
   assert.match(session.document.toMarkdown(), /A[\s\S]*A/);
-  session.selection = collapsedSelection(session.document.blocks[1].id, 1);
+  // 复制会补空行，副本落在空行之后
+  const copyIndex = session.document.blocks.findIndex(block => block.raw === 'A' && block.id !== 'a');
+  session.selection = collapsedSelection(session.document.blocks[copyIndex].id, 1);
   commands.execute('moveBlockUp', { session });
-  assert.equal(session.document.blocks[0].raw, session.document.blocks[1].raw);
+  assert.match(session.document.toMarkdown(), /^A\n\nA/);
 });
 
 test('commands: set heading levels and restore paragraph', () => {
@@ -117,7 +153,15 @@ test('commands: toggle task list and code block structures', () => {
   assert.equal(session.document.toMarkdown(), '- [ ] todo');
   session.selection = collapsedSelection(session.document.blocks[0].id, 11);
   commands.execute('toggleCodeBlock', { session });
-  assert.equal(session.document.toMarkdown(), '```\n- [ ] todo\n```');
+  assert.equal(session.document.toMarkdown(), '```\n- [ ] todo\n```\n');
+  // 块 raw 自带结尾换行时也不能在围栏里多塞一个空行
+  const withNewline = createSession('body\n');
+  createBuiltinCommands().execute('toggleCodeBlock', { session: withNewline });
+  assert.equal(withNewline.document.toMarkdown(), '```\nbody\n```\n');
+  // 解除围栏要回到普通段落，并且保留结尾换行，避免和下一段粘连
+  withNewline.selection = collapsedSelection(withNewline.document.blocks[0].id, 0);
+  createBuiltinCommands().execute('toggleCodeBlock', { session: withNewline });
+  assert.equal(withNewline.document.toMarkdown(), 'body\n');
 });
 
 test('commands: insert MDX component', () => {
@@ -135,6 +179,26 @@ test('commands: inline format with no selection falls back to placeholder text',
   // 光标停在占位文本之后、闭合标记之前：接着输入的内容仍落在标记里
   assert.equal(session.selection.anchor.offset, 9);
   assert.equal(session.selection.head.offset, 9);
+});
+
+test('commands: inline format toggles off inside an existing marker', () => {
+  const document = MarkdownDocument.fromBlocks([createBlock({ id: 'a', raw: '==hello== world' })]);
+  const session = createEditorSession(document, createSelection(
+    createPosition('a', 2),
+    createPosition('a', 7),
+  ));
+  const commands = createBuiltinCommands();
+  commands.execute('toggleHighlight', { session });
+  // 已经在高亮里的文字再按一次是取消，不能叠成 ==== 空标记
+  assert.equal(session.document.toMarkdown(), 'hello world');
+  assert.equal(session.selection.anchor.offset, 5);
+
+  const whole = createEditorSession(
+    MarkdownDocument.fromBlocks([createBlock({ id: 'b', raw: '==hello==' })]),
+    createSelection(createPosition('b', 0), createPosition('b', 9)),
+  );
+  createBuiltinCommands().execute('toggleHighlight', { session: whole });
+  assert.equal(whole.document.toMarkdown(), 'hello');
 });
 
 test('commands: inline format keeps the caret inside the closing marker', () => {

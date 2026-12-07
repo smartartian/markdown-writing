@@ -3,7 +3,7 @@
     <filter id="soft-shadow" x="-20%" y="-20%" width="140%" height="140%">
       <feDropShadow dx="0" dy="12" stdDeviation="18" flood-color="#0f172a" flood-opacity="0.08"/>
     </filter>
-    <marker id="arrow-head" markerHeight="18" markerWidth="18" orient="auto" refX="12" refY="9">
+    <marker id="arrow-head" markerUnits="userSpaceOnUse" markerHeight="18" markerWidth="18" orient="auto" refX="12" refY="9">
       <path d="M0 0 L18 9 L0 18 Z" fill="#24796d"/>
     </marker>
   </defs>
@@ -21,7 +21,7 @@
   <text x="320" y="50" text-anchor="middle"
         font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif"
         font-size="22" font-weight="650" fill="#172033">
-    Install Markdown Writing
+    Install Prime Mark
   </text>
   <text x="320" y="75" text-anchor="middle"
         font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif"
@@ -42,6 +42,6 @@
   <text x="320" y="346" text-anchor="middle"
         font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif"
         font-size="10" font-weight="400" fill="#8490a3">
-    Local-first Markdown writing
+    Prime Mark · Local-first Markdown writing
   </text>
 </svg>

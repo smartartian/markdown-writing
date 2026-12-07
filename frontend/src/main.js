@@ -3,7 +3,7 @@ import './style.css';
 import { version as APP_VERSION } from '../package.json';
 import { BrowserOpenURL, EventsOn, OnFileDrop, OnFileDropOff } from '../wailsjs/runtime/runtime';
 import { bootstrapApplication } from './app/bootstrap';
-import { syncDirtyState } from './core/dirty-state.js';
+import { hasExternalConflict, isExternalModificationError, syncDirtyState } from './core/dirty-state.js';
 import { state } from './core/state';
 import { t } from './i18n';
 import { createMarkdownAssetResolver } from './markdown/assets.js';
@@ -19,11 +19,23 @@ import {
 } from './editor-core/selection/index.js';
 import { createCompositionController } from './editor-core/composition/index.js';
 import { createBuiltinCommands } from './editor-core/commands/index.js';
+import { BLOCK_TYPES } from './editor-core/model/types.js';
+import {
+  continueList,
+  exitEmptyListItem,
+  indentListLine,
+  isListRaw,
+  lineAtItemIndex,
+  lineOffsetToRawOffset,
+  mergeBlockMarkdown,
+  outdentListLine,
+  renumberOrderedList,
+  trimTrailingEmptyListItems,
+} from './editor-core/lists.js';
 import { parseMarkdown } from './editor-core/parser/block-parser.js';
 import { createEditorSession } from './editor-core/session/index.js';
 import { serializeDocument } from './editor-core/serializer/markdown-serializer.js';
 import { createParserWorkerClient } from './editor-core/worker/index.js';
-
 import {
   createEditorCore,
   createMarkdownSeparatorBlock,
@@ -33,13 +45,14 @@ import { createExportModule } from './modules/export';
 import { createFileTreeModule } from './modules/file-tree';
 import { createSafetyModule } from './modules/safety';
 import { createSettingsModule, matchesShortcut } from './modules/settings';
-import { compareVersions, createAppPluginRuntime } from './plugin-runtime';
+import { createAppPluginRuntime } from './plugin-runtime';
+import { createWorkspaceSaveAdapter, isLegacyWorkspaceSaveError } from './plugin-runtime/workspace-save.js';
 import { isBrowserMode, storage } from './services/document-store';
 import { brandHeroHtml, DEFAULT_LOGO_ID, getLogoUrl } from './ui/brand';
 import { autoResizeTextarea, debounce, escapeHtml, qs } from './ui/dom';
+import { renderSearchResultsHtml, renderSearchSummary } from './ui/search-view.js';
 import { findTextMatches, replaceAllText, replaceTextRange } from './ui/editor/find-replace';
 import { renderIcons as lucideIcons } from './ui/icons';
-import { canPeekBlock, createSourcePeek } from './ui/source-peek.js';
 import { createSplitter } from './ui/splitter';
 import {
   buildOutlineTree,
@@ -48,21 +61,17 @@ import {
   renderOutlineTree,
 } from './ui/outline';
 import { expandDocumentParents } from './ui/paths.js';
-import {
-  getEditableTextOffset,
-  getRenderedTextLength,
-  isLayoutWhitespaceNode,
-  renderedHtmlToMarkdown,
-} from './ui/wysiwyg.js';
-import { planPaste } from './ui/paste.js';
+import { getEditableTextOffset, htmlToMarkdown } from './ui/wysiwyg.js';
 
 const {
   selectDocumentDir: NativeSelectDocumentDir,
   listDocuments: NativeListDocuments,
   listDocumentTree: NativeListDocumentTree,
   readDocument: NativeReadDocument,
+  openRecentDocument: OpenRecentDocument,
   readImageAsset: NativeReadImageAsset,
   writeDocument: NativeWriteDocument,
+  writeDocumentIfUnchanged: NativeWriteDocumentIfUnchanged,
   writeImageAsset: NativeWriteImageAsset,
   deleteDocument: NativeDeleteDocument,
   listRecycleBin: NativeListRecycleBin,
@@ -72,10 +81,12 @@ const {
   revealDocument: RevealDocument,
   openDocumentFile: OpenDocumentFile,
   acceptDroppedDocument: AcceptDroppedDocument,
-  saveDocumentAs: SaveDocumentAs,
+  saveDocumentAs: NativeSaveDocumentAs,
   saveExportFile: SaveExportFile,
   addRecentFile: AddRecentFile,
   listRecentFiles: ListRecentFiles,
+  removeRecentFile: RemoveRecentFile,
+  searchDocuments: SearchDocuments,
   getAppState: GetAppState,
   getAppVersion: GetAppVersion,
   saveAppSetting: SaveAppSetting,
@@ -84,9 +95,10 @@ const {
   loadRecoveryState: LoadRecoveryState,
   clearRecoveryState: ClearRecoveryState,
   setPendingChanges: SetPendingChanges,
-  rememberWindowSize: RememberWindowSize,
   confirmClose: ConfirmClose,
 } = storage;
+
+const SaveDocumentAs = (content, avoidPath = '') => NativeSaveDocumentAs(content, avoidPath);
 
 let pluginRuntime = null;
 
@@ -102,6 +114,11 @@ const ListDocuments = pluginServiceProxy('workspace', 'listDocuments', NativeLis
 const ListDocumentTree = pluginServiceProxy('workspace', 'listDocumentTree', NativeListDocumentTree);
 const ReadDocument = pluginServiceProxy('workspace', 'readDocument', NativeReadDocument);
 const WriteDocument = pluginServiceProxy('workspace', 'writeDocument', NativeWriteDocument);
+const WriteDocumentIfUnchanged = createWorkspaceSaveAdapter({
+  getService: () => pluginRuntime?.getService('workspace'),
+  nativeWriteDocument: NativeWriteDocument,
+  nativeWriteDocumentIfUnchanged: NativeWriteDocumentIfUnchanged,
+});
 const WriteImageAsset = pluginServiceProxy('workspace', 'writeImageAsset', NativeWriteImageAsset);
 const DeleteDocument = pluginServiceProxy('documentStore', 'deleteDocument', NativeDeleteDocument);
 const ListRecycleBin = pluginServiceProxy('documentStore', 'listRecycleBin', NativeListRecycleBin);
@@ -133,6 +150,17 @@ async function checkForUpdate() {
   }
 }
 
+function compareVersions(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const na = pa[i] || 0, nb = pb[i] || 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
 // ============================================================
 // 状态持久化
 // ============================================================
@@ -151,7 +179,7 @@ async function saveAppState() {
     try {
       await SaveAppSetting('lastState', JSON.stringify(data));
     } catch (e) {
-      try { localStorage.setItem('md_editor_lastState', JSON.stringify(data)); } catch (e) {}
+      try { localStorage.setItem('primemark_lastState', JSON.stringify(data)); } catch (e) {}
     }
   } catch (e) { /* ignore save errors in dev mode */ }
 }
@@ -171,7 +199,7 @@ async function restoreAppState() {
     if (settings && settings.lastState) raw = settings.lastState;
   } catch (e) {}
   if (!raw) {
-    try { raw = localStorage.getItem('md_editor_lastState'); } catch (e) {}
+    try { raw = localStorage.getItem('primemark_lastState') || localStorage.getItem('md_editor_lastState'); } catch (e) {}
   }
   if (!raw) return null;
   try {
@@ -274,17 +302,7 @@ const compositionController = createCompositionController({
 
 const editorCommands = createBuiltinCommands();
 const parserWorker = createParserWorkerClient();
-const sourcePeek = createSourcePeek({
-  onApply: applySourcePeek,
-  onOpenChange: open => document.body.classList.toggle('source-peek-open', open),
-  labels: {
-    title: t('sourcePeek.title'),
-    cancel: t('sourcePeek.cancel'),
-    apply: t('sourcePeek.apply'),
-    editorLabel: t('sourcePeek.editorLabel'),
-    hint: t('sourcePeek.hint'),
-  },
-});
+
 async function scheduleEditorShadowComparison(markdown) {
   if (!import.meta.env.DEV) return;
   try {
@@ -295,37 +313,47 @@ async function scheduleEditorShadowComparison(markdown) {
   }
 }
 
-// 激活指定块
-async function activateBlock(index) {
+// 重新渲染块编辑器（保留当前激活块的位置）
+function refreshBlockEditor() {
   const container = qs('#block-editor');
   if (!container) return;
-  let blocks = container.querySelectorAll('.block');
+  const md = collectBlocksMarkdown();
+  activeBlockIndex = Math.max(0, activeBlockIndex);
+  container.innerHTML = buildBlockEditorHtml(md);
+  hookBlockEvents();
+  // 聚焦激活块
+  const activeEl = container.querySelector('.block.active .block-rendered');
+  if (activeEl && activeEl.contentEditable === 'true') {
+    activeEl.focus();
+    // 光标放到末尾
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(activeEl);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+}
+
+// 激活指定块
+function activateBlock(index) {
+  const container = qs('#block-editor');
+  if (!container) return;
+  const blocks = container.querySelectorAll('.block');
   if (index < 0) index = 0;
   if (index >= blocks.length) index = blocks.length - 1;
 
-  // 等待当前块的全部同步任务落盘，避免点击切换时用旧源码覆盖刚粘贴的内容。
-  const pendingBlock = container.querySelector('.block.active');
-  if (pendingBlock) await syncRenderedBlock(pendingBlock);
-
-  const refreshedContainer = qs('#block-editor');
-  if (!refreshedContainer) return;
-  blocks = refreshedContainer.querySelectorAll('.block');
-  if (index >= blocks.length) index = blocks.length - 1;
-
-  const prevActive = refreshedContainer.querySelector('.block.active');
+  // 先同步当前激活块的 Markdown
+  const prevActive = container.querySelector('.block.active');
   if (prevActive) {
     prevActive.classList.remove('active');
     const prevSource = prevActive.querySelector('.block-source');
     if (prevSource) {
       prevSource.contentEditable = 'false';
-      const raw = (prevSource.textContent || '').replace(/\u200B/g, '');
+      // 重新渲染上一块的 HTML
+      const raw = (prevSource.textContent || '').replace(/\u200B/g, '').trim();
       prevActive.__raw = raw;
-      const rendered = renderBlockHtml({
-        type: prevActive.dataset.blockType || 'paragraph',
-        raw,
-        level: Number(prevActive.dataset.blockLevel) || undefined,
-        ordered: prevActive.dataset.blockOrdered === 'true',
-      });
+      const rendered = renderBlockHtml(parseSingleBlock(raw, prevActive));
       const renderedEl = prevActive.querySelector('.block-rendered');
       if (renderedEl) {
         renderedEl.innerHTML = rendered;
@@ -342,6 +370,7 @@ async function activateBlock(index) {
     if (rendered) {
       rendered.contentEditable = 'true';
       rendered.focus();
+      // 光标放到末尾
       const sel = window.getSelection();
       const range = document.createRange();
       range.selectNodeContents(rendered);
@@ -352,30 +381,9 @@ async function activateBlock(index) {
   }
 }
 
-// 用模型块直接建 DOM 元素。
-// 不能拿「重新解析 markdown 得到的 HTML」当模板按 id 查：那份 HTML 的 data-block-id 来自解析器，
-// 和会话里新生成的块 id（例如 Enter 分块产生的块）对不上，查不到就会漏块——
-// 表现出来就是「撤销到底再重做，块没回来」（模型有、DOM 没有）。
-function createBlockElement(block) {
-  const element = document.createElement('div');
-  element.className = 'block';
-  element.dataset.blockId = block.id;
-  element.dataset.blockType = block.type;
-
-  const source = document.createElement('div');
-  source.className = 'block-source';
-  source.contentEditable = 'false';
-  source.hidden = true;
-  source.textContent = block.raw || '\u200B';
-
-  const rendered = document.createElement('div');
-  rendered.className = 'block-rendered';
-  rendered.contentEditable = 'false';
-  rendered.spellcheck = true;
-  rendered.innerHTML = '<p><br></p>';
-
-  element.append(source, rendered);
-  return element;
+function parseSingleBlock(raw, blockEl) {
+  const parsed = parseMarkdownBlocks(raw || '')[0];
+  return { ...parsed, raw: raw || '' };
 }
 
 // 创建新块（在指定索引后）
@@ -460,16 +468,12 @@ function hookBlockEvents() {
 
     const rendered = el.querySelector('.block-rendered');
     if (rendered) {
-      // 勾选框是 disabled 的 <input>：Chromium 不会为它派发 click/mousedown，
-      // 事件直接落到容器上，所以只能在容器里用坐标命中检测判断「点的是不是勾选框」。
-      rendered.removeEventListener('mousedown', onRenderedCheckboxMousedown, true);
-      rendered.addEventListener('mousedown', onRenderedCheckboxMousedown, true);
       rendered.removeEventListener('input', onRenderedBlockInput);
       rendered.addEventListener('input', onRenderedBlockInput);
-      rendered.removeEventListener('beforeinput', onRenderedBlockBeforeInput);
-      rendered.addEventListener('beforeinput', onRenderedBlockBeforeInput);
       rendered.removeEventListener('keydown', onRenderedBlockKeydown);
       rendered.addEventListener('keydown', onRenderedBlockKeydown);
+      rendered.removeEventListener('pointerdown', onRenderedBlockPointerDown);
+      rendered.addEventListener('pointerdown', onRenderedBlockPointerDown);
       rendered.removeEventListener('paste', onRenderedBlockPaste);
       rendered.addEventListener('paste', onRenderedBlockPaste);
       rendered.removeEventListener('drop', onRenderedBlockDrop);
@@ -489,34 +493,20 @@ function hookBlockEvents() {
 function onBlockClick(e) {
   const block = e.currentTarget;
   const idx = parseInt(block.dataset.blockIndex);
-  // 以 DOM 上的 .active 为准：activeBlockIndex 可能因为别处的夹紧逻辑与 DOM 脱节，
-  // 一旦脱节，点击「下一个」块会被误判为「已经激活」而毫无反应。
-  const activeIndex = Number(qs('#block-editor .block.active')?.dataset.blockIndex);
-  if (!isNaN(idx) && idx !== activeIndex) {
-    captureBlockSelection();
-    void activateBlock(idx);
-  }
+  if (Number.isNaN(idx)) return;
+  // 只比索引不够：切回渲染模式、撤销重建块之后 DOM 上可能没有 active，
+  // 索引却正好等于 activeBlockIndex，这时点下去就永远进不了编辑态。
+  if (idx === activeBlockIndex && block.classList.contains('active')) return;
+  captureBlockSelection();
+  activateBlock(idx);
+}
+
+function onRenderedBlockPointerDown(event) {
+  const rendered = event.currentTarget;
+  if (rendered) recordPointerHint(rendered, event);
 }
 
 function onBlockInput(e) {
-  // 未能在 beforeinput 阶段拦下的原生撤销/重做（historyUndo/historyRedo）：丢弃 DOM 变更，改用模型级撤销/重做。
-  if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
-    const action = e.inputType === 'historyUndo' ? 'undo' : 'redo';
-    const session = state.editorSession;
-    const result = session ? (action === 'undo' ? session.undo() : session.redo()) : null;
-    if (result) {
-      applyHistoryResult(result, action);
-    } else {
-      const block = e.target.closest?.('.block');
-      const raw = block ? session?.document?.getBlock(block.dataset.blockId)?.raw : null;
-      if (block && typeof raw === 'string') {
-        e.target.textContent = raw;
-        renderBlockFromSource(e.target, block);
-      }
-    }
-    state.suppressNextInput = true;
-    return;
-  }
   if (state.suppressNextInput) {
     state.suppressNextInput = false;
     return;
@@ -564,41 +554,37 @@ function onBlockInput(e) {
   scheduleAutoSave();
 }
 
-function syncRenderedBlock(block) {
-  if (!block) return Promise.resolve();
-  const previous = block.richSyncPromise || Promise.resolve();
-  const current = previous
-    .catch(error => {
-      console.error('[editor] previous block sync failed', error);
-    })
-    .then(() => syncRenderedBlockNow(block))
-    .catch(error => {
-      // 不能再静默吞掉：同步失败的后果是「DOM 有内容、模型没有」，保存时会丢数据。
-      console.error('[editor] block sync failed', error);
-      const editor = qs('#block-editor');
-      if (editor) editor.dataset.syncError = String(error?.message || error);
-    });
-  block.richSyncPromise = current;
-  void current.finally(() => {
-    if (block.richSyncPromise === current) delete block.richSyncPromise;
-  });
-  return current;
+function renderedBlockToMarkdown(rendered) {
+  // MDX 组件行是用等宽文本展示的原文，反推成 Markdown 会变成 ``` 代码块、语义被改掉，
+  // 这里直接取纯文本，保持它还是一行组件。
+  const mdxBlock = rendered.querySelector?.('.mdx-block');
+  if (mdxBlock) {
+    return (mdxBlock.textContent || '').replace(/\u200B/g, '').trim();
+  }
+  const html = rendered.innerHTML;
+  const hasRichMarkup = /<(?:strong|em|code|a|img|mark|del|ul|ol|li|blockquote|pre|table|br)\b/i
+    .test(html);
+  const isPlainParagraph = /^\s*<p(?:\s[^>]*)?>[\s\S]*<\/p>\s*$/i.test(html);
+  if (isPlainParagraph && !hasRichMarkup) {
+    return (rendered.textContent || '').replace(/\u200B/g, '').trimEnd();
+  }
+  return htmlToMarkdown(html);
 }
 
-async function syncRenderedBlockNow(block) {
+async function syncRenderedBlock(block) {
   if (!block || !state.editorSession?.document) return;
   const rendered = block.querySelector('.block-rendered');
   const source = block.querySelector('.block-source');
   const blockId = block.dataset.blockId;
   if (!rendered || !source || !blockId) return;
 
+  const token = String(Number(block.dataset.richSyncToken || 0) + 1);
+  block.dataset.richSyncToken = token;
   const modelBlock = state.editorSession.document.getBlock(blockId);
-  const raw = await renderedHtmlToMarkdown(
-    rendered.innerHTML,
-    rendered.innerText || rendered.textContent || '',
-  );
+  const raw = await renderedBlockToMarkdown(rendered);
+  if (block.dataset.richSyncToken !== token) return;
   const nextRaw = modelBlock
-    ? preserveBlockBoundaryNewlines(modelBlock.raw, raw)
+    ? trimTrailingEmptyListItems(preserveBlockBoundaryNewlines(modelBlock.raw, raw))
     : raw;
   if (source.textContent === nextRaw && modelBlock?.raw === nextRaw) return;
 
@@ -621,39 +607,21 @@ async function syncRenderedBlockNow(block) {
 
   const selection = window.getSelection();
   if (selection?.anchorNode && rendered.contains(selection.anchorNode)) {
-    // DOM 文本里没有 `#`、`> `、`- ` 这些前缀，直接当成模型偏移会让后续 restoreBlockSelection
-    // 把光标放回行首（列表/标题/引用里打字会出现字符插到前面的现象），所以这里补上前缀。
-    const offset = getEditableTextOffset(rendered, selection.anchorNode, selection.anchorOffset)
-      + blockMarkdownPrefix(modelBlock);
-    setModelSelection(createSelection(
+    const offset = getEditableTextOffset(rendered, selection.anchorNode, selection.anchorOffset);
+    state.selection = createSelection(
       createPosition(blockId, offset),
       createPosition(blockId, offset),
-    ));
+    );
+    state.editorSession.selection = state.selection;
   }
   const nextModelBlock = transactionResult?.document.getBlock(blockId);
-  // 手打的任务列表标记（`- [ ] x`）与普通列表是同一个块类型，不会走上面的类型变化分支，
-  // 可视区就会一直停在字面量 `[ ]` 上；这里补一次重渲染把勾选框画出来。
-  const currentModelBlock = nextModelBlock || state.editorSession.document.getBlock(blockId);
-  const typedTaskMarker = currentModelBlock?.type === 'list'
-    && !rendered.querySelector('input[type="checkbox"]')
-    && /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\][ \t]/.test(currentModelBlock.raw || '');
-  if ((nextModelBlock && nextModelBlock.type !== modelBlock?.type) || typedTaskMarker) {
-    syncIncrementalBlocks(transactionResult?.changedBlockIds || [blockId]);
+  if (nextModelBlock && nextModelBlock.type !== modelBlock?.type) {
+    syncIncrementalBlocks(transactionResult.changedBlockIds);
   }
   state.isDirty = true;
   updateTitleDirty();
   updateWordCount();
   scheduleAutoSave();
-}
-
-function onRenderedBlockBeforeInput(event) {
-  // 浏览器原生撤销会直接改 DOM（且只撤一个字符），与模型撤销栈脱节；一律改走模型级撤销/重做。
-  if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') return;
-  event.preventDefault();
-  const action = event.inputType === 'historyUndo' ? 'undo' : 'redo';
-  const session = state.editorSession;
-  if (!session) return;
-  applyHistoryResult(action === 'undo' ? session.undo() : session.redo(), action);
 }
 
 function onRenderedBlockInput(event) {
@@ -673,121 +641,10 @@ function onRenderedBlockBlur(event) {
   if (block) void syncRenderedBlock(block);
 }
 
-function renderedSelectionOffsets(rendered) {
-  const selection = window.getSelection();
-  if (!selection?.rangeCount) return null;
-  const range = selection.getRangeAt(0);
-  if (!rendered.contains(range.startContainer) || !rendered.contains(range.endContainer)) return null;
-  return {
-    start: getEditableTextOffset(rendered, range.startContainer, range.startOffset),
-    end: getEditableTextOffset(rendered, range.endContainer, range.endOffset),
-  };
-}
-
-// 本块里第 index 个勾选框 → 模型 raw 里第 index 行任务项的 `[ ]` 中间那个字符的偏移。
-// 可视区 DOM 不保留 Markdown 前缀，且列表项结构里混着排版空白，只能按「第几个」对齐。
-function taskMarkerOffset(rendered, modelBlock, checkbox) {
-  const boxes = [...rendered.querySelectorAll('input.md-task')];
-  const index = boxes.indexOf(checkbox);
-  if (index < 0) return null;
-  const raw = modelBlock.raw || '';
-  const pattern = /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+)\[([ xX])\]/;
-  const offsets = [];
-  let lineStart = 0;
-  for (;;) {
-    const lineEndIndex = raw.indexOf('\n', lineStart);
-    const lineEnd = lineEndIndex === -1 ? raw.length : lineEndIndex;
-    const match = pattern.exec(raw.slice(lineStart, lineEnd));
-    if (match) offsets.push(lineStart + match[1].length + 1);
-    if (lineEndIndex === -1) break;
-    lineStart = lineEndIndex + 1;
-  }
-  return offsets[index] ?? null;
-}
-
-// disabled 的 <input> 不参与命中测试（elementFromPoint / elementsFromPoint 都会跳过它），
-// 所以只能拿勾选框自己的矩形去比对坐标。
-function hitTaskCheckbox(rendered, clientX, clientY, pad = 2) {
-  for (const box of rendered.querySelectorAll('input.md-task')) {
-    const rect = box.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) continue;
-    if (clientX >= rect.left - pad && clientX <= rect.right + pad
-      && clientY >= rect.top - pad && clientY <= rect.bottom + pad) {
-      return box;
-    }
-  }
-  return null;
-}
-
-// 点击可视区勾选框 → 切换该任务项的 `[ ]` / `[x]`（Typora 行为）。
-// 整个操作走模型事务：DOM 只是渲染结果，勾选状态以模型为唯一真源，撤销/重做、字数、脏标记都跟着模型走。
-function onRenderedCheckboxMousedown(event) {
-  if (state.sourceMode || event.button !== 0 || !state.editorSession?.document) return;
-  const container = event.target?.closest?.('.block-rendered');
-  if (!container) return;
-  const checkbox = hitTaskCheckbox(container, event.clientX, event.clientY);
-  if (!checkbox) return;
-  const block = container.closest('.block');
-  const blockId = block?.dataset.blockId;
-  const modelBlock = blockId ? state.editorSession.document.getBlock(blockId) : null;
-  if (!modelBlock) return;
-  const offset = taskMarkerOffset(container, modelBlock, checkbox);
-  if (offset == null) return;
-  // 阻止 contenteditable 抢焦点/放光标：命中后这个块马上会被重渲染替换，原生选区留在旧节点上没有意义。
-  event.preventDefault();
-  setModelSelection(createSelection(
-    createPosition(blockId, offset),
-    createPosition(blockId, offset),
-  ));
-  executeEditorCommand('toggleTaskChecked', {}, { capture: false });
-}
-
-// 剪贴板 HTML 里出现这些块级标签，说明浏览器会往可视区插一段自带标签的 DOM（而不是纯文本）。
-const BLOCK_LEVEL_CLIPBOARD_HTML = /<(?:table|thead|tbody|tfoot|tr|th|td|ul|ol|li|h[1-6]|blockquote|pre|hr|div|section|article)\b/i;
-
-function onRenderedBlockPaste(event) {
-  const block = event.target?.closest?.('.block');
-  const rendered = block?.querySelector('.block-rendered');
-  const text = event.clipboardData?.getData('text/plain') ?? '';
-  const html = event.clipboardData?.getData('text/html') ?? '';
-
-  // 剪贴板里没有值得保留的标记时以纯文本为准（见 ui/paste.js 里对空行放大的说明）。
-  const blockId = block?.dataset.blockId;
-  const modelBlock = blockId ? state.editorSession?.document?.getBlock(blockId) : null;
-  const offsets = rendered ? renderedSelectionOffsets(rendered) : null;
-  const plan = modelBlock
-    ? planPaste({
-      clipboardText: text,
-      clipboardHtml: html,
-      renderedHtml: rendered?.innerHTML || '',
-      blockType: modelBlock.type,
-      offsets,
-      raw: modelBlock.raw,
-    })
-    : null;
-  if (plan) {
-    event.preventDefault();
-    applyModelBlockUpdate(blockId, plan.nextRaw, plan.caret, {
-      source: 'paste',
-      coalesceKey: null,
-      selection: createSelection(
-        createPosition(blockId, offsets.start),
-        createPosition(blockId, offsets.end),
-      ),
-    });
-    return;
-  }
-
-  // 富文本粘贴是浏览器自己往可视区插 DOM：插进来的表格/列表带的是剪贴板那一套标签，没有渲染层的
-  // class（`.md-table` 等），可视区就会停在「外来 HTML」上（无样式表格），直到源码模式往返才恢复。
-  // 这类粘贴结束后按模型重渲染一次；纯文本粘贴走上面的模型写入分支，不走这里。
-  const forceRerender = BLOCK_LEVEL_CLIPBOARD_HTML.test(html);
-  requestAnimationFrame(async () => {
-    const pasted = block || document.activeElement?.closest?.('.block');
-    if (!pasted) return;
-    const pastedId = pasted.dataset.blockId;
-    await syncRenderedBlock(pasted);
-    if (forceRerender && pastedId) syncIncrementalBlocks([pastedId]);
+function onRenderedBlockPaste() {
+  requestAnimationFrame(() => {
+    const block = document.activeElement?.closest?.('.block');
+    if (block) void syncRenderedBlock(block);
   });
 }
 
@@ -797,6 +654,175 @@ function onRenderedBlockDrop() {
     if (block) void syncRenderedBlock(block);
   });
 }
+
+/** 光标所在 <li> 的文字长度（同一把尺子，去掉零宽字符）。 */
+function plainTextBeforeCaret(li, range) {
+  try {
+    const prefix = document.createRange();
+    prefix.selectNodeContents(li);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    return prefix.toString().replace(/\u200B/g, '').length;
+  } catch {
+    return 0;
+  }
+}
+
+/** 最近一次点击命中/落点所在的列表项，用来兜住「光标只在容器层」的情况。 */
+const pointerHints = new WeakMap();
+
+function recordPointerHint(rendered, event) {
+  const items = [...rendered.querySelectorAll('li')];
+  if (!items.length) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const li = target?.closest?.('li');
+  let index = li && rendered.contains(li) ? items.indexOf(li) : -1;
+  if (index < 0 && Number.isFinite(event.clientY)) {
+    items.forEach((item, at) => {
+      const rect = item.getBoundingClientRect();
+      if (event.clientY >= rect.top && event.clientY <= rect.bottom) index = at;
+    });
+  }
+  if (index >= 0) pointerHints.set(rendered, { index, at: Date.now() });
+}
+
+/** 光标在列表块里的上下文：块、原始文本、所在行、行内纯文本偏移。 */
+function listCaretContext(block) {
+  const rendered = block?.querySelector('.block-rendered');
+  const blockId = block?.dataset?.blockId;
+  if (!rendered || !blockId || !state.editorSession?.document) return null;
+  const modelBlock = state.editorSession.document.getBlock(blockId);
+  if (modelBlock?.type !== BLOCK_TYPES.LIST) return null;
+  const selection = window.getSelection();
+  if (!selection?.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  if (!rendered.contains(range.startContainer)) return null;
+
+  const items = [...rendered.querySelectorAll('li')];
+  if (!items.length) return null;
+  const node = range.startContainer;
+  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const li = element?.closest?.('li');
+  const inItem = Boolean(li) && rendered.contains(li);
+  let itemIndex = inItem ? items.indexOf(li) : -1;
+  if (itemIndex < 0) {
+    // 光标停在容器层时（例如刚点进来），只有最近真实点击命中的那一项才可信。
+    const hint = pointerHints.get(rendered);
+    if (hint && Date.now() - hint.at < 4000 && hint.index < items.length) itemIndex = hint.index;
+  }
+  if (itemIndex < 0) return null;
+
+  const hit = lineAtItemIndex(modelBlock.raw, itemIndex);
+  if (!hit?.item) return null;
+  const plainInLine = inItem ? plainTextBeforeCaret(li, range) : hit.plainLength;
+  return {
+    rendered, blockId, modelBlock, itemIndex, plainInLine, hit,
+  };
+}
+
+/** 把光标放到块内第 itemIndex 个列表项，plainOffset 是在该项可见文本里的偏移。 */
+function setCaretInListItem(rendered, li, plainOffset = 0) {
+  const range = document.createRange();
+  const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+  let remaining = Math.max(0, Number(plainOffset) || 0);
+  let placed = false;
+  let node = walker.nextNode();
+  while (node) {
+    if (node.parentElement?.closest('li') === li) {
+      const length = node.textContent.length;
+      if (remaining <= length) {
+        range.setStart(node, remaining);
+        placed = true;
+        break;
+      }
+      remaining -= length;
+    }
+    node = walker.nextNode();
+  }
+  if (!placed) {
+    // 空的列表项没有文本节点，光标只能落到元素上，接着打字会插到相邻项去。
+    // 塞一个零宽空格当锚点：反推 Markdown 时会被去掉，不影响块内容。
+    const filler = document.createTextNode('\u200B');
+    li.appendChild(filler);
+    range.setStart(filler, 0);
+  }
+  range.collapse(true);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function focusListLine(block, itemIndex, plainOffset = 0) {
+  requestAnimationFrame(() => {
+    const rendered = block?.querySelector('.block-rendered');
+    if (!rendered) return;
+    const items = [...rendered.querySelectorAll('li')];
+    if (!items.length) return;
+    const li = items[Math.max(0, Math.min(itemIndex, items.length - 1))];
+    rendered.focus();
+    setCaretInListItem(rendered, li, plainOffset);
+  });
+}
+
+/** 判断这次按键应不应该按「列表行」处理。 */
+function isListCaret(block) {
+  return Boolean(listCaretContext(block));
+}
+
+/**
+ * 在列表块内编辑当前行：
+ * - continue：回车续写下一项（保持缩进、有序编号 +1），不再拆块插空行
+ * - indent / outdent：Tab / Shift+Tab 调整层级，形成 1.1 这样的子列表
+ */
+async function editListAtCaret(block, mode) {
+  const context = listCaretContext(block);
+  if (!context) return false;
+
+  await syncRenderedBlock(block);
+  const source = block.querySelector('.block-source');
+  const raw = source?.textContent ?? context.modelBlock.raw;
+  const hit = lineAtItemIndex(raw, context.itemIndex);
+  if (!hit?.item) return false;
+
+  if (mode === 'continue') {
+    let outcome = continueList(raw, hit.lineIndex, lineOffsetToRawOffset(hit, context.plainInLine));
+    if (outcome?.kind === 'empty') outcome = exitEmptyListItem(raw, hit.lineIndex);
+    if (!outcome) return false;
+
+    if (outcome.kind === 'exit') {
+      // 空列表项再回车：把这一行去掉，再按原有拆分逻辑在下方新起一个空段落块。
+      const lines = raw.split('\n');
+      lines.splice(hit.lineIndex, 1);
+      const trimmed = lines.join('\n');
+      applyModelBlockUpdate(context.blockId, trimmed, trimmed.length, { source: 'keyboard' });
+      const nextRendered = block.querySelector('.block-rendered');
+      if (!nextRendered) return true;
+      nextRendered.focus();
+      const endRange = document.createRange();
+      endRange.selectNodeContents(nextRendered);
+      endRange.collapse(false);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(endRange);
+      await splitRenderedBlock(block);
+      return true;
+    }
+
+    applyModelBlockUpdate(context.blockId, renumberOrderedList(outcome.raw), 0, {
+      source: 'keyboard',
+    });
+    focusListLine(block, outcome.newItemIndex ?? context.itemIndex + 1, 0);
+    return true;
+  }
+
+  const outcome = mode === 'indent'
+    ? indentListLine(raw, hit.lineIndex)
+    : outdentListLine(raw, hit.lineIndex);
+  if (!outcome || outcome.kind === 'exit') return false;
+  applyModelBlockUpdate(context.blockId, renumberOrderedList(outcome.raw), 0, { source: 'keyboard' });
+  focusListLine(block, context.itemIndex, context.plainInLine);
+  return true;
+}
+
 
 async function splitRenderedBlock(block) {
   if (!block || !state.editorSession?.document) return;
@@ -817,7 +843,6 @@ async function splitRenderedBlock(block) {
     const currentIndex = visibleBlocks.indexOf(block);
     const nextBlockElement = visibleBlocks[currentIndex + 1];
     if (nextBlockElement) {
-      // 空块后还有内容：把焦点交给下一个块（列表/引用里「回车跳出」的既有手感）。
       block.classList.remove('active');
       const currentRendered = block.querySelector('.block-rendered');
       if (currentRendered) currentRendered.contentEditable = 'false';
@@ -827,41 +852,36 @@ async function splitRenderedBlock(block) {
         nextRendered.contentEditable = 'true';
         nextRendered.focus();
       }
-      return;
     }
-    // 末尾的空块不能什么都不做（用户看到的现象就是「回车没反应」）：继续往下走，
-    // 按 cursor=0 切分，等于在下面再起一行。
-  }
-  const textOffset = getEditableTextOffset(rendered, range.endContainer, range.endOffset);
-  // 必须和 getEditableTextOffset 用同一把尺子：textContent 会把 `<ul>\n<li>` 之间的排版空白也算进去。
-  const textLength = getRenderedTextLength(rendered);
-  const prefix = blockMarkdownPrefix(modelBlock);
-  // 偏移来自 DOM，模型可能与之脱节；必须夹紧到 raw 长度，否则 splitBlock 会抛 RangeError
-  const cursor = Math.max(0, Math.min(
-    raw.length,
-    textOffset >= textLength ? raw.length : textOffset + prefix,
-  ));
-  const documentIndex = state.editorSession.document.getBlockIndex(blockId);
-  let result;
-  try {
-    const transaction = state.editorSession
-      .createTransaction({ source: 'keyboard' })
-      .split(blockId, cursor);
-    transaction.insert(documentIndex + 1, createMarkdownSeparatorBlock());
-    result = state.editorSession.apply(transaction);
-  } catch (error) {
-    console.error('[editor] split block failed', error);
     return;
   }
+  const textOffset = getEditableTextOffset(rendered, range.endContainer, range.endOffset);
+  const textLength = (rendered.textContent || '').replace(/\u200B/g, '').length;
+  const prefix = modelBlock.type === 'heading'
+    ? (raw.match(/^#{1,6}\s+/) || [''])[0].length
+    : modelBlock.type === 'blockquote'
+      ? (raw.match(/^>\s+/) || [''])[0].length
+      : modelBlock.type === 'list'
+        ? (raw.match(/^(?:[-*+]|\d+\.)\s+/) || [''])[0].length
+        : 0;
+  const cursor = textOffset >= textLength
+    ? raw.length
+    : Math.min(raw.length, textOffset + prefix);
+  const documentIndex = state.editorSession.document.getBlockIndex(blockId);
+  const transaction = state.editorSession
+    .createTransaction({ source: 'keyboard' })
+    .split(blockId, cursor);
+  transaction.insert(documentIndex + 1, createMarkdownSeparatorBlock());
+  const result = state.editorSession.apply(transaction);
   state.currentContent = serializeDocument(result.document);
   const rightBlock = result.document.blocks
     .slice(documentIndex + 1)
     .find(candidate => !candidate.attrs?.separator);
   if (rightBlock) {
-    setModelSelection(createSelection(
+    state.selection = createSelection(
       createPosition(rightBlock.id, 0),
       createPosition(rightBlock.id, 0),
-    ));
+    );
     state.selectionIndex = documentIndex + 1;
     activeBlockIndex = documentIndex + 1;
   }
@@ -899,102 +919,20 @@ async function splitRenderedBlock(block) {
   });
 }
 
-
-function openSourcePeek() {
-  if (state.sourceMode || sourcePeek.isOpen() || !state.editorSession) return;
-  captureBlockSelection();
-  const activeBlock = qs('#block-editor .block.active');
-  const blockId = activeBlock?.dataset.blockId || state.selection?.anchor?.blockId;
-  const block = blockId ? state.editorSession.document.getBlock(blockId) : null;
-  if (!block || !canPeekBlock(block.type)) return;
-  sourcePeek.open(blockId, { raw: block.raw, type: block.type });
-}
-
-function applySourcePeek(blockId, raw) {
-  const session = state.editorSession;
-  const before = session?.document.getBlock(blockId);
-  if (!session || !before || before.raw === raw) return;
-  const result = session.apply(
-    session.createTransaction({ source: 'source-peek' }).replace(blockId, raw),
-  );
-  state.currentContent = serializeDocument(result.document);
-  setModelSelection(createSelection(
-    createPosition(blockId, raw.length),
-    createPosition(blockId, raw.length),
-  ));
-  state.selectionIndex = result.document.blocks
-    .filter(block => !block.attrs?.separator)
-    .findIndex(block => block.id === blockId);
-  syncIncrementalBlocks(result.changedBlockIds);
+function onRenderedBlockKeydown(event) {
+  handleRenderedBlockKeydown(event);
+  // 这些分支自己改模型、自己改 DOM，不会触发 input 事件，
+  // 所以脏标记与自动保存必须在这里补上，否则 Cmd+S 会被 isDirty 拦掉。
+  if (!event.defaultPrevented) return;
   state.isDirty = true;
   updateTitleDirty();
-  updateWordCount();
-  restoreBlockSelection();
+  if (state.editorSession?.document) {
+    state.currentContent = serializeDocument(state.editorSession.document);
+  }
   scheduleAutoSave();
 }
 
-// 编辑器快捷键表（可视区块与源码块共用一张表）。
-// 可视区原来只认 Cmd+B / Cmd+I / Cmd+Shift+S，Cmd+E、Cmd+Shift+H、Cmd+K、Cmd+Shift+U …
-// 都落回浏览器默认行为，用户看到的就是「按了没反应」。这里把两个模式收敛到同一张表，
-// 键名与设置面板里的 SHORTCUT_DEFINITIONS 一一对应（用户可以改键）。
-const INLINE_FORMAT_SHORTCUTS = [
-  { setting: 'bold', fallback: 'Cmd+B', command: 'toggleStrong' },
-  { setting: 'italic', fallback: 'Cmd+I', command: 'toggleEmphasis' },
-  { setting: 'strike', fallback: 'Cmd+Shift+S', command: 'toggleStrike' },
-  { setting: 'inlineCode', fallback: 'Cmd+E', command: 'toggleInlineCode' },
-  { setting: 'highlight', fallback: 'Cmd+Shift+H', command: 'toggleHighlight' },
-  { setting: 'link', fallback: 'Cmd+K', command: 'insertLink' },
-];
-
-// 光标（没有选中内容）时的加粗/斜体/删除线沿用浏览器的「待输入格式」：接着敲的字直接带上标记。
-// 光标状态走模型命令只会插入占位文本，而「下一次输入加粗」这种挂起状态没法用模型表达。
-const RENDERED_PENDING_FORMAT = {
-  toggleStrong: 'bold',
-  toggleEmphasis: 'italic',
-  toggleStrike: 'strikeThrough',
-};
-
-const BLOCK_COMMAND_SHORTCUTS = [
-  { setting: 'codeBlock', fallback: 'Cmd+Shift+C', command: 'toggleCodeBlock' },
-  { setting: 'quote', fallback: 'Cmd+Shift+Q', command: 'toggleQuote' },
-  { setting: 'unorderedList', fallback: 'Cmd+Shift+U', command: 'toggleUnorderedList' },
-  { setting: 'orderedList', fallback: 'Cmd+Shift+O', command: 'toggleOrderedList' },
-  { setting: 'taskList', fallback: 'Cmd+Shift+T', command: 'toggleTaskList' },
-  { setting: 'insertMdx', fallback: 'Cmd+Shift+M', command: 'insertMdx' },
-  { setting: 'insertTable', fallback: 'Option+Cmd+T', command: 'insertTable' },
-];
-
-function matchInlineFormatShortcut(event) {
-  return INLINE_FORMAT_SHORTCUTS.find(item =>
-    matchesShortcut(event, getSetting(`shortcuts.${item.setting}`, item.fallback))) || null;
-}
-
-function matchBlockCommandShortcut(event) {
-  const hit = BLOCK_COMMAND_SHORTCUTS.find(item =>
-    matchesShortcut(event, getSetting(`shortcuts.${item.setting}`, item.fallback)));
-  if (hit) return { command: hit.command, args: {} };
-  for (let level = 1; level <= 6; level += 1) {
-    if (matchesShortcut(event, getSetting(`shortcuts.h${level}`, `Option+Cmd+${level}`))) {
-      return { command: 'setHeading', args: { level } };
-    }
-  }
-  if (matchesShortcut(event, getSetting('shortcuts.paragraph', 'Option+Cmd+0'))) {
-    return { command: 'setHeading', args: { level: 0 } };
-  }
-  const isCommand = event.metaKey || event.ctrlKey;
-  const key = event.key.toLowerCase();
-  if (isCommand && event.shiftKey && key === 'd') return { command: 'duplicateBlock', args: {} };
-  if (event.altKey && event.key === 'ArrowUp') return { command: 'moveBlockUp', args: {} };
-  if (event.altKey && event.key === 'ArrowDown') return { command: 'moveBlockDown', args: {} };
-  return null;
-}
-
-function onRenderedBlockKeydown(event) {
-  if (matchesShortcut(event, getSetting('shortcuts.sourcePeek', 'F5'))) {
-    event.preventDefault();
-    openSourcePeek();
-    return;
-  }
+function handleRenderedBlockKeydown(event) {
   const isCommand = event.metaKey || event.ctrlKey;
   const key = event.key.toLowerCase();
   if (matchesShortcut(event, getSetting('shortcuts.toggleSource', 'Cmd+/'))) {
@@ -1014,98 +952,184 @@ function onRenderedBlockKeydown(event) {
     return;
   }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    const block = event.target.closest('.block');
     event.preventDefault();
-    void splitRenderedBlock(event.target.closest('.block'));
-    return;
-  }
-  // 行内格式与块级命令：走模型命令注册表，和源码块/命令面板同一套语义，
-  // 不再用 execCommand 直接改 DOM（标题里 execCommand('bold') 会把字变回常规体，选中文字也拿不到标记）。
-  const inlineFormat = matchInlineFormatShortcut(event);
-  if (inlineFormat) {
-    event.preventDefault();
-    const pendingCommand = RENDERED_PENDING_FORMAT[inlineFormat.command];
-    if (pendingCommand && window.getSelection()?.isCollapsed) {
-      document.execCommand(pendingCommand);
-      void syncRenderedBlock(event.target.closest('.block'));
+    if (isListCaret(block)) {
+      // 列表里回车是续写下一项，不能走「拆块 + 插空行」，否则列表会被切断。
+      void editListAtCaret(block, 'continue');
       return;
     }
-    executeRenderedEditorCommand(inlineFormat.command);
+    void splitRenderedBlock(block);
     return;
   }
-  const blockCommand = matchBlockCommandShortcut(event);
-  if (blockCommand) {
-    event.preventDefault();
-    executeRenderedEditorCommand(blockCommand.command, blockCommand.args);
-    return;
-  }
-  if (event.key === 'Tab') {
-    const tabBlock = event.target.closest('.block');
-    const tabModelBlock = tabBlock && state.editorSession?.document.getBlock(tabBlock.dataset.blockId);
-    if (tabModelBlock?.type === 'list') {
+  if (event.key === 'Tab' && !isCommand && !event.altKey) {
+    const block = event.target.closest('.block');
+    if (isListCaret(block)) {
       event.preventDefault();
-      executeRenderedEditorCommand(event.shiftKey ? 'outdentList' : 'indentList', {
-        size: Number(getSetting('editor.indentSize', 2)) || 2,
-      });
+      void editListAtCaret(block, event.shiftKey ? 'outdent' : 'indent');
       return;
     }
+  }
+  if (isCommand && key === 'b') {
+    event.preventDefault();
+    document.execCommand('bold');
+    void syncRenderedBlock(event.target.closest('.block'));
+    return;
+  }
+  if (isCommand && key === 'i') {
+    event.preventDefault();
+    document.execCommand('italic');
+    void syncRenderedBlock(event.target.closest('.block'));
+    return;
+  }
+  if (isCommand && event.shiftKey && key === 's') {
+    event.preventDefault();
+    document.execCommand('strikeThrough');
+    void syncRenderedBlock(event.target.closest('.block'));
+    return;
+  }
+  // 结构 / 行内命令：这些快捷键以前只绑在隐藏的源码块上，可视区按下去毫无反应，
+  // 想改标题、加引用、插表格只能切到源码模式手写 Markdown。
+  if (runRenderedStructureShortcut(event)) {
+    event.preventDefault();
+    return;
   }
   if (event.key === 'Backspace') {
     const rendered = event.target;
     const block = rendered.closest('.block');
     const selection = window.getSelection();
-    if (block && selection?.isCollapsed && getEditableTextOffset(rendered, selection.anchorNode, selection.anchorOffset) === 0) {
+    const atStart = Boolean(block) && selection?.isCollapsed
+      && caretAtBlockStart(rendered, selection.anchorNode, selection.anchorOffset);
+    if (atStart) {
       const index = Number(block.dataset.blockIndex);
       if (index > 0 && state.editorSession?.document) {
         event.preventDefault();
-        const transaction = state.editorSession
-          .createTransaction({ source: 'delete' })
-          .remove(block.dataset.blockId);
-        const result = state.editorSession.apply(transaction);
-        state.currentContent = serializeDocument(result.document);
-        // 光标回到上一个块的末尾；被删掉的正是刚才的活动块，可编辑焦点也要一并交还。
-        const previousBlock = result.document.blocks
-          .filter(item => !item.attrs?.separator)[index - 1];
-        if (previousBlock) {
-          setModelSelection(createSelection(
-            createPosition(previousBlock.id, previousBlock.raw.length),
-            createPosition(previousBlock.id, previousBlock.raw.length),
-          ));
-        }
-        syncIncrementalBlocks(result.changedBlockIds);
-        focusBlockForSelection();
-        updateWordCount();
-        scheduleAutoSave();
+        mergeBlockIntoPrevious(block, index);
       }
     }
   }
 }
 
-// 可视区里不显示的 Markdown 前缀（#、>、- 等）：DOM 文本偏移 + 前缀长度 = 模型 raw 偏移。
-function blockMarkdownPrefix(modelBlock) {
-  if (!modelBlock) return 0;
-  const raw = modelBlock.raw || '';
-  switch (modelBlock.type) {
-    case 'heading':
-      return (raw.match(/^#{1,6}\s+/) || [''])[0].length;
-    case 'quote':
-      return (raw.match(/^>\s+/) || [''])[0].length;
-    case 'list': {
-      // 任务列表（`- [ ] abc`）渲染后 DOM 文本是 " abc"（勾选框自身不产生文本），
-      // 前缀要算上 `[ ]` 这一段，否则光标偏移会落到标记里。
-      const task = raw.match(/^(?:[-*+]|\d+[.)])\s+\[[ xX]\]/);
-      if (task) return task[0].length;
-      return (raw.match(/^(?:[-*+]|\d+\.)\s+/) || [''])[0].length;
+/**
+ * 可视区的结构 / 行内命令快捷键。
+ * 这些分支原本只存在于隐藏的 `.block-source` 上（onBlockKeydown），
+ * 用户在可视块里按 Cmd+Shift+Q、Option+Cmd+1 毫无反应，只能切源码模式手写 Markdown。
+ */
+function runRenderedStructureShortcut(event) {
+  const hit = (key, fallback) => matchesShortcut(event, getSetting(key, fallback));
+  let name = null;
+  let args = {};
+  if (hit('shortcuts.inlineCode', 'Cmd+E')) name = 'toggleInlineCode';
+  else if (hit('shortcuts.highlight', 'Cmd+Shift+H')) name = 'toggleHighlight';
+  else if (hit('shortcuts.link', 'Cmd+Shift+K')) name = 'insertLink';
+  else if (hit('shortcuts.codeBlock', 'Cmd+Shift+C')) name = 'toggleCodeBlock';
+  else if (hit('shortcuts.quote', 'Cmd+Alt+Q')) name = 'toggleQuote';
+  else if (hit('shortcuts.unorderedList', 'Cmd+Shift+U')) name = 'toggleUnorderedList';
+  else if (hit('shortcuts.orderedList', 'Cmd+Shift+O')) name = 'toggleOrderedList';
+  else if (hit('shortcuts.taskList', 'Cmd+Shift+T')) name = 'toggleTaskList';
+  else if (hit('shortcuts.insertTable', 'Option+Cmd+T')) name = 'insertTable';
+  else if (hit('shortcuts.insertMdx', 'Cmd+Shift+M')) name = 'insertMdx';
+  else if (hit('shortcuts.paragraph', 'Option+Cmd+0')) {
+    name = 'setHeading';
+    args = { level: 0 };
+  } else {
+    for (let level = 1; level <= 6; level += 1) {
+      if (hit(`shortcuts.h${level}`, `Option+Cmd+${level}`)) {
+        name = 'setHeading';
+        args = { level };
+        break;
+      }
     }
-    default:
-      return 0;
+  }
+  if (!name && (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'd') {
+    name = 'duplicateBlock';
+  }
+  if (!name && event.altKey && event.key === 'ArrowUp') name = 'moveBlockUp';
+  if (!name && event.altKey && event.key === 'ArrowDown') name = 'moveBlockDown';
+  if (!name) return false;
+  executeEditorCommand(name, args);
+  // 命令改完模型后块会被重建，DOM 光标随之丢失，必须按模型选区重新落位。
+  requestAnimationFrame(() => restoreBlockSelection());
+  return true;
+}
+
+/**
+ * 光标是否停在块首。空块的 `<p><br></p>` 会让 getEditableTextOffset 返回 1，
+ * 所以这里按「光标之前的文本去掉换行/零宽后为空」来判断。
+ */
+function caretAtBlockStart(rendered, node, offset) {
+  if (!rendered || !node) return false;
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(rendered);
+    range.setEnd(node, offset);
+    return range.toString().replace(/[\u200B\u00A0\n\r]/g, '').trim() === '';
+  } catch {
+    return false;
   }
 }
 
-// 模型改动后统一登记光标：state.selection 供 UI 恢复，session.setSelection 让撤销/重做回到同一位置。
-function setModelSelection(selection) {
-  state.selection = selection;
-  if (state.editorSession) state.editorSession.setSelection(selection);
-  return selection;
+/**
+ * 块首退格：把这一块并进上一块的末尾，光标停在拼接处。
+ * 直接删块会把这一块的内容一起丢掉，所以这里必须做真正的合并。
+ */
+function mergeBlockIntoPrevious(block, index) {
+  const session = state.editorSession;
+  if (!session?.document) return;
+  const blockId = block?.dataset?.blockId;
+  const current = blockId ? session.document.getBlock(blockId) : null;
+  if (!current) return;
+  const modelIndex = session.document.getBlockIndex(blockId);
+  if (modelIndex <= 0) return;
+  // 块之间的空行是独立的 separator 块，必须跳过它们找真正的上一段内容，
+  // 否则空块退格会把内容并进分隔块里，看起来毫无反应。
+  const dropIds = [];
+  let prevIndex = modelIndex - 1;
+  while (prevIndex >= 0 && session.document.blocks[prevIndex]?.attrs?.separator) {
+    dropIds.push(session.document.blocks[prevIndex].id);
+    prevIndex -= 1;
+  }
+  const previous = prevIndex >= 0 ? session.document.blocks[prevIndex] : null;
+  const previousId = previous?.id;
+  if (!previous || previousId === blockId) return;
+
+  // 同类型块直接接上；跨类型（段落 ← 列表等）用换行隔开，宁可丢格式也别丢内容。
+  const { raw: merged, caret: caretOffset } = mergeBlockMarkdown(
+    previous.raw,
+    current.raw,
+    previous.type === current.type,
+  );
+
+  session.selection = state.selection;
+  const transaction = session
+    .createTransaction({ source: 'delete' })
+    .replace(previousId, merged);
+  for (const dropId of dropIds) transaction.remove(dropId);
+  transaction.remove(blockId);
+  const result = session.apply(transaction);
+  state.currentContent = serializeDocument(result.document);
+
+  const updated = result.document.getBlock(previousId);
+  const inlinePosition = updated?.children?.length
+    ? textOffsetToInlinePosition(updated.children, caretOffset)
+    : { path: [], offset: caretOffset };
+  state.selection = createSelection(
+    createPosition(previousId, inlinePosition.offset, inlinePosition.path),
+    createPosition(previousId, inlinePosition.offset, inlinePosition.path),
+  );
+  session.selection = state.selection;
+  const visible = result.document.blocks.filter(item => !item.attrs?.separator);
+  state.selectionIndex = visible.findIndex(item => item.id === previousId);
+  activeBlockIndex = state.selectionIndex;
+  syncIncrementalBlocks(result.changedBlockIds);
+  updateWordCount();
+  scheduleAutoSave();
+  requestAnimationFrame(() => {
+    const previous = qs(`#block-editor .block[data-block-id="${previousId}"] .block-rendered`);
+    if (!previous) return;
+    previous.focus();
+    setContentEditableSelection(previous, inlinePosition.offset, inlinePosition.offset);
+  });
 }
 
 function applyModelBlockUpdate(blockId, raw, caretOffset, {
@@ -1126,10 +1150,11 @@ function applyModelBlockUpdate(blockId, raw, caretOffset, {
   const inlinePosition = updatedBlock?.children?.length
     ? textOffsetToInlinePosition(updatedBlock.children, caretOffset)
     : { path: [], offset: caretOffset };
-  setModelSelection(createSelection(
+  state.selection = createSelection(
     createPosition(blockId, inlinePosition.offset, inlinePosition.path),
     createPosition(blockId, inlinePosition.offset, inlinePosition.path),
-  ));
+  );
+  state.editorSession.selection = state.selection;
   const visibleBlocks = result.document.blocks.filter(item => !item.attrs?.separator);
   state.selectionIndex = visibleBlocks.findIndex(item => item.id === blockId);
   syncIncrementalBlocks(result.changedBlockIds);
@@ -1165,14 +1190,6 @@ function deleteCodePointForward(text, offset) {
 
 function onBlockBeforeInput(e) {
   if (compositionController.isActive() || e.isComposing) return;
-  // 原生「编辑」菜单的撤销/重做会直接改写 DOM；拦下来交回编辑器自身的模型级撤销/重做，避免 DOM 与模型分叉。
-  if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
-    e.preventDefault();
-    const action = e.inputType === 'historyUndo' ? 'undo' : 'redo';
-    applyHistoryResult(action === 'undo' ? state.editorSession?.undo() : state.editorSession?.redo(), action);
-    state.suppressNextInput = true;
-    return;
-  }
   const source = e.target;
   const block = source.closest('.block');
   if (!block || !state.editorSession?.document) return;
@@ -1219,10 +1236,10 @@ function onBlockBeforeInput(e) {
     const documentIndex = result.document.getBlockIndex(blockId);
     const right = result.document.blocks[documentIndex + 1];
     if (right) {
-      setModelSelection(createSelection(
+      state.selection = createSelection(
         createPosition(right.id, 0),
         createPosition(right.id, 0),
-      ));
+      );
     }
     syncIncrementalBlocks(result.changedBlockIds);
     updateWordCount();
@@ -1232,9 +1249,11 @@ function onBlockBeforeInput(e) {
   }
 
   if (e.inputType === 'insertFromPaste') {
-    const text = e.dataTransfer?.getData('text/plain');
+    let text = e.dataTransfer?.getData('text/plain');
     if (text == null) return;
     e.preventDefault();
+    // 复制整行时末尾几乎总带一个换行，在列表里会凭空多出一项编号。
+    if (isListRaw(raw)) text = text.replace(/(?:\r?\n)+$/, '');
     const nextRaw = raw.slice(0, start) + text + raw.slice(end);
     applyModelBlockUpdate(blockId, nextRaw, start + text.length, {
       source: 'paste',
@@ -1265,10 +1284,10 @@ function onBlockBeforeInput(e) {
       transaction.remove(blockId);
       const result = state.editorSession.apply(transaction);
       state.currentContent = serializeDocument(result.document);
-      setModelSelection(createSelection(
+      state.selection = createSelection(
         createPosition(previous.id, previous.raw.length),
         createPosition(previous.id, previous.raw.length),
-      ));
+      );
       syncIncrementalBlocks(result.changedBlockIds);
       updateWordCount();
       scheduleAutoSave();
@@ -1305,11 +1324,12 @@ function onBlockBeforeInput(e) {
 
 function renderBlockFromSource(source, block) {
   const raw = (source.textContent || '').replace(/\u200B/g, '');
-  const parsed = parseMarkdownBlocks(raw)[0] || { type: 'paragraph', raw };
-  const blockType = { ...parsed, raw };
+  const blockType = parseSingleBlock(raw, block);
   block.className = getBlockClassName(blockType, true);
   block.dataset.blockType = blockType.type;
-  const newHtml = raw ? markdownRenderer.render(raw) : '<p><br></p>';
+  const newHtml = blockType.raw
+    ? markdownRenderer.render(blockType.raw)
+    : '<p><br></p>';
   const renderedEl = block.querySelector('.block-rendered');
   if (renderedEl) {
     renderedEl.innerHTML = newHtml || '<p><br></p>';
@@ -1463,11 +1483,6 @@ async function fileToBase64(file) {
 }
 
 function onBlockKeydown(e) {
-  if (matchesShortcut(e, getSetting('shortcuts.sourcePeek', 'F5'))) {
-    e.preventDefault();
-    openSourcePeek();
-    return;
-  }
   const source = e.target;
   const block = source.closest('.block');
   if (!block) return;
@@ -1492,16 +1507,97 @@ function onBlockKeydown(e) {
     return;
   }
 
-  const inlineFormat = matchInlineFormatShortcut(e);
-  if (inlineFormat) {
+  if (matchesShortcut(e, getSetting('shortcuts.bold', 'Cmd+B'))) {
     e.preventDefault();
-    executeEditorCommand(inlineFormat.command);
+    executeEditorCommand('toggleStrong');
     return;
   }
-  const blockCommand = matchBlockCommandShortcut(e);
-  if (blockCommand) {
+  if (matchesShortcut(e, getSetting('shortcuts.italic', 'Cmd+I'))) {
     e.preventDefault();
-    executeEditorCommand(blockCommand.command, blockCommand.args);
+    executeEditorCommand('toggleEmphasis');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.strike', 'Cmd+Shift+S'))) {
+    e.preventDefault();
+    executeEditorCommand('toggleStrike');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.inlineCode', 'Cmd+E'))) {
+    e.preventDefault();
+    executeEditorCommand('toggleInlineCode');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.highlight', 'Cmd+Shift+H'))) {
+    e.preventDefault();
+    executeEditorCommand('toggleHighlight');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.link', 'Cmd+Shift+K'))) {
+    e.preventDefault();
+    executeEditorCommand('insertLink');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.codeBlock', 'Cmd+Shift+C'))) {
+    e.preventDefault();
+    executeEditorCommand('toggleCodeBlock');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.quote', 'Cmd+Alt+Q'))) {
+    e.preventDefault();
+    executeEditorCommand('toggleQuote');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.unorderedList', 'Cmd+Shift+U'))) {
+    e.preventDefault();
+    executeEditorCommand('toggleUnorderedList');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.orderedList', 'Cmd+Shift+O'))) {
+    e.preventDefault();
+    executeEditorCommand('toggleOrderedList');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.taskList', 'Cmd+Shift+T'))) {
+    e.preventDefault();
+    executeEditorCommand('toggleTaskList');
+    return;
+  }
+
+  for (let level = 1; level <= 6; level += 1) {
+    if (matchesShortcut(e, getSetting(`shortcuts.h${level}`, `Option+Cmd+${level}`))) {
+      e.preventDefault();
+      executeEditorCommand('setHeading', { level });
+      return;
+    }
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.paragraph', 'Option+Cmd+0'))) {
+    e.preventDefault();
+    executeEditorCommand('setHeading', { level: 0 });
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.insertMdx', 'Cmd+Shift+M'))) {
+    e.preventDefault();
+    executeEditorCommand('insertMdx');
+    return;
+  }
+  if (matchesShortcut(e, getSetting('shortcuts.insertTable', 'Option+Cmd+T'))) {
+    e.preventDefault();
+    executeEditorCommand('insertTable');
+    return;
+  }
+  if (isCmd && e.shiftKey && key === 'd') {
+    e.preventDefault();
+    executeEditorCommand('duplicateBlock');
+    return;
+  }
+  if (e.altKey && e.key === 'ArrowUp') {
+    e.preventDefault();
+    executeEditorCommand('moveBlockUp');
+    return;
+  }
+  if (e.altKey && e.key === 'ArrowDown') {
+    e.preventDefault();
+    executeEditorCommand('moveBlockDown');
     return;
   }
   if (e.key === 'Tab' && state.editorSession?.document) {
@@ -1545,10 +1641,10 @@ function onBlockKeydown(e) {
       const documentIndex = result.document.getBlockIndex(blockId);
       const rightBlock = result.document.blocks[documentIndex + 1];
       if (rightBlock) {
-        setModelSelection(createSelection(
+        state.selection = createSelection(
           createPosition(rightBlock.id, 0),
           createPosition(rightBlock.id, 0),
-        ));
+        );
         const visibleIndex = result.document.blocks
           .filter(item => !item.attrs?.separator)
           .findIndex(item => item.id === rightBlock.id);
@@ -1618,10 +1714,10 @@ function onBlockKeydown(e) {
           const visibleBlocks = result.document.blocks.filter(item => !item.attrs?.separator);
           const previous = visibleBlocks[Math.max(0, idx - 1)];
           if (previous) {
-            setModelSelection(createSelection(
+            state.selection = createSelection(
               createPosition(previous.id, previous.raw.length),
               createPosition(previous.id, previous.raw.length),
-            ));
+            );
             state.selectionIndex = Math.max(0, idx - 1);
             activeBlockIndex = state.selectionIndex;
           }
@@ -1667,7 +1763,7 @@ function onBlockKeydown(e) {
     const range = sel.getRangeAt(0);
     if (range.startOffset === 0 && range.collapsed && idx > 0) {
       e.preventDefault();
-      void activateBlock(idx - 1);
+      activateBlock(idx - 1);
       return;
     }
   }
@@ -1681,7 +1777,7 @@ function onBlockKeydown(e) {
     const blockEls = container.querySelectorAll('.block');
     if (range.endOffset >= (source.textContent || '').length && range.collapsed && idx < blockEls.length - 1) {
       e.preventDefault();
-      void activateBlock(idx + 1);
+      activateBlock(idx + 1);
       return;
     }
   }
@@ -1693,15 +1789,32 @@ function onContainerClick(e) {
   const container = qs('#block-editor');
   const blocks = container.querySelectorAll('.block');
   if (blocks.length > 0) {
-    void activateBlock(blocks.length - 1);
+    activateBlock(blocks.length - 1);
   }
 }
 
 // ============================================================
 // 首页（启动画面）
 // ============================================================
-async function openDocumentByPath(path) {
-  const content = await ReadDocument(path);
+async function resolveExternalConflictBeforeNavigation() {
+  if (!hasExternalConflict(state)) {
+    state.externalConflictPath = null;
+    return true;
+  }
+  const choice = await safety.confirmAction({
+    title: t('main.externalConflictTitle'),
+    message: t('main.externalConflictSwitchMessage'),
+    confirmLabel: t('main.saveDraftAsCopy'),
+    cancelLabel: t('main.keepDraft'),
+  });
+  if (!choice) return false;
+  await saveCurrentDoc(true);
+  return !state.externalConflictPath;
+}
+
+async function openDocumentByPath(path, { reader = ReadDocument } = {}) {
+  if (!await resolveExternalConflictBeforeNavigation()) return false;
+  const content = await reader(path);
   const name = path.split('/').pop().replace(/\\/g, '/').split('/').pop();
   const dir = path.substring(0, path.lastIndexOf('/')) || '/';
 
@@ -1709,10 +1822,10 @@ async function openDocumentByPath(path) {
   state.currentDoc = { name, path, size: content.length, modTime: '' };
   state.currentContent = content;
   state.persistedContent = content;
+  state.externalConflictPath = null;
   state.view = 'editor';
   state.isEditor = true;
-  // 通过单个文件进入（打开文件 / 最近文件）时默认收起侧栏。
-  state.sidebarCollapsed = true;
+  state.sidebarCollapsed = false;
   state.expandedDirs.clear();
   try { AddRecentFile(path, name); } catch (e) {}
   try {
@@ -1724,13 +1837,41 @@ async function openDocumentByPath(path) {
   }
   expandDocumentParents(path, state.docDir, state.expandedDirs);
   renderEditor();
+  return true;
+}
+
+// 最近文件按路径记录，文件被移动或删除后点不动。加载时剔除失效条目并清掉记录，
+// 点击时仍然失败则给出明确提示，避免“点了没反应”。
+function pruneMissingRecentFiles(recentFiles) {
+  const existing = [];
+  for (const file of recentFiles) {
+    if (file.modTime) {
+      existing.push(file);
+      continue;
+    }
+    try { RemoveRecentFile(file.path); } catch (e) {}
+  }
+  return existing;
+}
+
+async function openRecentFile(path, itemEl) {
+  try {
+    return await openDocumentByPath(path, { reader: OpenRecentDocument });
+  } catch (error) {
+    console.error('打开最近文件失败:', error);
+    try { RemoveRecentFile(path); } catch (e) {}
+    if (itemEl?.isConnected) itemEl.remove();
+    const name = path.split('/').pop() || path;
+    showAppToast(t('main.recentFileUnavailable', { name }), { error: true });
+    return false;
+  }
 }
 
 async function loadHomeRecentFiles() {
   const listEl = qs('#home-recent-list');
   if (!listEl) return;
   try {
-    const recentFiles = await ListRecentFiles(8) || [];
+    const recentFiles = pruneMissingRecentFiles(await ListRecentFiles(8) || []);
     listEl.innerHTML = recentFiles.length > 0
       ? recentFiles.map(file => `
         <button class="home-recent-item" data-path="${escapeHtml(file.path)}">
@@ -1792,14 +1933,14 @@ function renderHome() {
   lucideIcons();
   hookHomeDropEvents();
 
-  qs('#home-action-new-doc')?.addEventListener('click', () => {
+  qs('#home-action-new-doc')?.addEventListener('click', async () => {
+    if (!await resolveExternalConflictBeforeNavigation()) return;
     state.currentDoc = { id: null, name: `${t('main.untitled')}.md` };
     state.currentContent = '';
     state.persistedContent = '';
+    state.externalConflictPath = null;
     state.isDirty = false;
     state.view = 'editor';
-    // 首页新建文档同样按「单个文档」处理：进编辑器时左侧面板保持收起。
-    state.sidebarCollapsed = true;
     renderEditor();
   });
 
@@ -1814,11 +1955,10 @@ function renderHome() {
 
   qs('#home-action-open-folder')?.addEventListener('click', async () => {
     try {
+      if (!await resolveExternalConflictBeforeNavigation()) return;
       const dir = await SelectDocumentDir();
       if (!dir) return;
       state.docDir = dir;
-      // 打开的是工作区，侧栏保持展开。
-      state.sidebarCollapsed = false;
       state.docs = (await ListDocuments(dir) || []).filter(d => d.name.endsWith('.md') || d.isDir);
       state.docTree = await ListDocumentTree(dir) || [];
       state.view = 'editor';
@@ -1831,11 +1971,7 @@ function renderHome() {
   qs('#home-recent-list')?.addEventListener('click', async event => {
     const item = event.target.closest('.home-recent-item');
     if (!item) return;
-    try {
-      await openDocumentByPath(item.dataset.path);
-    } catch (error) {
-      console.error('打开最近文件失败:', error);
-    }
+    await openRecentFile(item.dataset.path, item);
   });
 
   void loadHomeRecentFiles();
@@ -1871,7 +2007,10 @@ async function initLibrary() {
 // 编辑器视图
 // ============================================================
 async function openEditor(doc) {
+  if (doc?.path !== state.currentDoc?.path &&
+      !await resolveExternalConflictBeforeNavigation()) return false;
   state.currentDoc = doc;
+  state.externalConflictPath = null;
   state.view = 'editor';
   state.isEditor = true;
   state.selection = null;
@@ -1896,6 +2035,7 @@ async function openEditor(doc) {
 
   renderEditor();
   saveAppState();
+  return true;
 }
 
 async function openDroppedFiles(paths) {
@@ -1906,12 +2046,12 @@ async function openDroppedFiles(paths) {
     return;
   }
   try {
+    if (!await resolveExternalConflictBeforeNavigation()) return false;
     await saveCurrentDoc();
+    if (state.isDirty) return false;
     const document = await AcceptDroppedDocument(markdownPath);
     const dir = markdownPath.substring(0, markdownPath.lastIndexOf('/')) || '/';
     state.docDir = dir;
-    // 拖入的是单个文件，默认收起侧栏。
-    state.sidebarCollapsed = true;
     state.expandedDirs.clear();
     try {
       state.docs = (await ListDocuments(dir) || []).filter(item => item.name.endsWith('.md') || item.isDir);
@@ -1920,10 +2060,12 @@ async function openDroppedFiles(paths) {
       state.docs = [];
       state.docTree = [];
     }
-    await openEditor(document);
-    showAppToast(t('main.dropOpened', { name: document.name }));
+    const opened = await openEditor(document);
+    if (opened) showAppToast(t('main.dropOpened', { name: document.name }));
+    return opened;
   } catch (error) {
     showAppToast(t('main.dropFailed', { message: error?.message || error }), { error: true });
+    return false;
   }
 }
 
@@ -1935,20 +2077,22 @@ async function openBrowserDroppedFiles(files) {
     return;
   }
   try {
+    if (!await resolveExternalConflictBeforeNavigation()) return false;
     await saveCurrentDoc();
+    if (state.isDirty) return false;
     const document = await storage.acceptBrowserDroppedDocument?.(markdownFile);
     if (!document) throw new Error('Browser file drop is unavailable');
     const dir = document.path.substring(0, document.path.lastIndexOf('/')) || '/';
     state.docDir = dir;
-    // 拖入的是单个文件，默认收起侧栏。
-    state.sidebarCollapsed = true;
     state.expandedDirs.clear();
     state.docs = [{ ...document, isDir: false }];
     state.docTree = [{ ...document, isDir: false }];
-    await openEditor(document);
-    showAppToast(t('main.dropOpened', { name: document.name }));
+    const opened = await openEditor(document);
+    if (opened) showAppToast(t('main.dropOpened', { name: document.name }));
+    return opened;
   } catch (error) {
     showAppToast(t('main.dropFailed', { message: error?.message || error }), { error: true });
+    return false;
   }
 }
 
@@ -2035,11 +2179,10 @@ function wordStatsHtml(stats) {
 
 // 根据路径在文件树中查找文档节点
 function renderEditor() {
-  sourcePeek.close();
   closeFindReplace({ restoreFocus: false });
   disposeWorkspacePanel?.();
   disposeWorkspacePanel = null;
-  workspacePanel = 'documents';
+  workspacePanel = 'files';
   currentSidebarView = 'filetree';
   const name = state.currentDoc ? fileNameWithoutExt(state.currentDoc.name) : t('main.untitled');
   const stats = computeStats(state.currentContent || '');
@@ -2066,6 +2209,13 @@ function renderEditor() {
           </div>
         </div>
       </header>
+      <section class="external-conflict-bar${state.externalConflictPath === state.currentDoc?.path ? '' : ' hidden'}" id="external-conflict-bar" role="alert">
+        <span class="external-conflict-message">${t('main.externalConflictBarMessage')}</span>
+        <span class="external-conflict-actions">
+          <button class="btn-secondary" type="button" id="btn-conflict-reload">${t('main.reloadExternalVersion')}</button>
+          <button class="btn-primary" type="button" id="btn-conflict-save-copy">${t('main.saveDraftAsCopy')}</button>
+        </span>
+      </section>
 
       <div class="editor-content" id="editor-scroll">
         <div class="app-panel editor-paper" id="editor-paper">
@@ -2087,6 +2237,9 @@ function renderEditor() {
             <svg data-lucide="${state.sourceMode ? 'code' : 'eye'}" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
           </button>
           <div class="editor-titlebar-actions">
+            <button class="sidebar-icon" id="btn-history" title="${t('main.history')}">
+              <svg data-lucide="history" width="16" height="16" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
+            </button>
             <button class="sidebar-icon" id="btn-delete-doc" title="${t('main.delete')}">
               <svg data-lucide="trash-2" width="16" height="16" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
             </button>
@@ -2153,20 +2306,22 @@ function renderEditor() {
               <span class="sidebar-app-name" id="sidebar-title"></span>
             </div>
           </header>
-          <div class="workspace-nav workspace-nav-switch">
-            <div class="workspace-view-switch" role="tablist" aria-label="${t('main.files')} / ${t('main.nav.outline')}">
-              <button class="workspace-view-option is-active" type="button" role="tab" data-sidebar-view="files" aria-selected="true" aria-controls="file-tree-nav" title="${t('main.nav.files')}">
-                <svg data-lucide="folder" width="15" height="15"></svg>
-                <span data-i18n="main.nav.files">${t('main.nav.files')}</span>
-              </button>
-              <button class="workspace-view-option" type="button" role="tab" data-sidebar-view="outline" aria-selected="false" aria-controls="file-tree-outline" title="${t('main.nav.outline')}">
-                <svg data-lucide="list" width="15" height="15"></svg>
-                <span data-i18n="main.nav.outline">${t('main.nav.outline')}</span>
-              </button>
-            </div>
-          </div>
+          <nav class="workspace-nav workspace-nav-primary" aria-label="文档导航">
+            <button class="workspace-nav-item active" type="button" data-workspace-nav="files">
+              <svg data-lucide="folder" width="15" height="15"></svg>
+              <span data-i18n="main.nav.files">${t('main.nav.files')}</span>
+            </button>
+            <button class="workspace-nav-item" type="button" data-workspace-nav="outline">
+              <svg data-lucide="list" width="15" height="15"></svg>
+              <span data-i18n="main.nav.outline">${t('main.nav.outline')}</span>
+            </button>
+          </nav>
           <div class="sidebar-document-context" id="sidebar-document-context">
-            <div class="sidebar-context-header" id="sidebar-context-header">
+            <div class="sidebar-context-header">
+              <div class="sidebar-context-title">
+                <span class="sidebar-section-kicker" id="sidebar-section-kicker">FILES</span>
+                <span class="sidebar-section-title" id="sidebar-section-title" data-i18n="main.files">${t('main.files')}</span>
+              </div>
               <button class="sidebar-icon" id="sidebar-search-btn" title="${t('main.search')}" data-i18n-title="main.search">
                 <svg data-lucide="search" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
               </button>
@@ -2176,8 +2331,9 @@ function renderEditor() {
             </div>
             <div class="sidebar-search hidden" id="sidebar-search">
               <svg data-lucide="search" width="14" height="14" stroke="currentColor" fill="none" stroke-width="1.5"></svg>
-              <input type="text" class="sidebar-search-input" id="sidebar-search-input" placeholder="${t('main.searchFiles')}" data-i18n-placeholder="main.searchFiles" />
+              <input type="text" class="sidebar-search-input" id="sidebar-search-input" placeholder="${t('main.searchContent')}" data-i18n-placeholder="main.searchContent" />
             </div>
+            <div class="sidebar-search-results hidden" id="sidebar-search-results"></div>
             <nav class="file-tree-nav" id="file-tree-nav">
               ${fileTreeHtml || `<div class="sidebar-empty">${t('main.openFolder')}</div>`}
             </nav>
@@ -2274,7 +2430,7 @@ async function loadWelcomePanelRecentFiles() {
   const listEl = qs('#welcome-panel-recent-list');
   if (!listEl) return;
   try {
-    const recentFiles = await ListRecentFiles(15) || [];
+    const recentFiles = pruneMissingRecentFiles(await ListRecentFiles(15) || []);
     if (recentFiles.length > 0) {
       listEl.innerHTML = recentFiles.map(f => `
         <button class="welcome-panel-recent-item" data-path="${escapeHtml(f.path)}">
@@ -2301,13 +2457,13 @@ async function loadWelcomePanelRecentFiles() {
 function hookWelcomePanelEvents() {
   const btn = qs('#wp-new-doc');
   if (!btn) return;
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', async () => {
+    if (!await resolveExternalConflictBeforeNavigation()) return;
     state.currentDoc = { id: null, name: `${t('main.untitled')}.md` };
     state.currentContent = '';
     state.persistedContent = '';
+    state.externalConflictPath = null;
     state.isDirty = false;
-    // 新建文档同样按「单个文档」处理：进入编辑时左侧面板保持收起。
-    state.sidebarCollapsed = true;
     renderEditor();
   });
 
@@ -2316,26 +2472,7 @@ function hookWelcomePanelEvents() {
     btnFile.addEventListener('click', async () => {
       try {
         const path = await OpenDocumentFile();
-        if (!path) return;
-        const content = await ReadDocument(path);
-        const name = path.split('/').pop();
-        const dir = path.substring(0, path.lastIndexOf('/')) || '/';
-        state.docDir = dir;
-        state.currentDoc = { name, path, size: content.length, modTime: '' };
-        state.currentContent = content;
-        state.persistedContent = content;
-        try { AddRecentFile(path, name); } catch (e) {}
-        // 通过单个文件进入时默认收起侧栏。
-        state.sidebarCollapsed = true;
-        state.expandedDirs.clear();
-        try {
-          state.docs = (await ListDocuments(dir) || []).filter(d => d.name.endsWith('.md') || d.isDir);
-          state.docTree = await ListDocumentTree(dir) || [];
-        } catch (e) {
-          state.docs = [];
-          state.docTree = [];
-        }
-        renderEditor();
+        if (path) await openDocumentByPath(path);
       } catch (e) { if (e && e.message !== 'canceled') console.error(e); }
     });
   }
@@ -2344,11 +2481,10 @@ function hookWelcomePanelEvents() {
   if (btnFolder) {
     btnFolder.addEventListener('click', async () => {
       try {
+        if (!await resolveExternalConflictBeforeNavigation()) return;
         const dir = await SelectDocumentDir();
         if (dir) {
           state.docDir = dir;
-          // 打开的是工作区，侧栏保持展开。
-          state.sidebarCollapsed = false;
           state.docs = (await ListDocuments(dir) || []).filter(d => d.name.endsWith('.md') || d.isDir);
           state.docTree = (await ListDocumentTree(dir) || []);
           renderEditor();
@@ -2361,24 +2497,7 @@ function hookWelcomePanelEvents() {
   qs('#welcome-panel-recent-list')?.addEventListener('click', async (e) => {
     const item = e.target.closest('.welcome-panel-recent-item');
     if (!item) return;
-    const path = item.dataset.path;
-    try {
-      const content = await ReadDocument(path);
-      const name = path.split('/').pop();
-      const dir = path.substring(0, path.lastIndexOf('/')) || '/';
-      state.docDir = dir;
-      state.currentDoc = { name, path, size: content.length, modTime: '' };
-      state.currentContent = content;
-      state.persistedContent = content;
-      try { AddRecentFile(path, name); } catch (e) {}
-      // 通过单个文件进入时默认收起侧栏。
-      state.sidebarCollapsed = true;
-      try {
-        state.docs = (await ListDocuments(dir) || []).filter(d => d.name.endsWith('.md') || d.isDir);
-        state.docTree = (await ListDocumentTree(dir) || []);
-      } catch (e) { state.docTree = []; }
-      renderEditor();
-    } catch (e) { console.error('打开最近文件失败:', e); }
+    await openRecentFile(item.dataset.path, item);
   });
 }
 
@@ -2388,10 +2507,8 @@ function hookWelcomePanelEvents() {
 let autoSaveTimer = null;
 let findReplaceSession = null;
 
-// 侧栏内容（文件树 / 大纲）与主区域页面（文档 / 设置）分开记录：打开设置时侧栏继续
-// 展示当前的文件树或大纲，不再隐藏、也不再重置回文件树。
 let currentSidebarView = 'filetree';
-let workspacePanel = 'documents';
+let workspacePanel = 'files';
 let disposeWorkspacePanel = null;
 let editorDocumentEventsBound = false;
 
@@ -2409,16 +2526,11 @@ function toggleSidebarPanel() {
   syncSidebarToggleState();
 }
 
-// 点击分段控件切换侧栏内容（文件树 / 大纲），不影响主区域当前页面（如设置）。
-function setSidebarView(view) {
-  currentSidebarView = view === 'outline' ? 'outline' : 'filetree';
-  updateSidebarView();
-}
-
 function updateSidebarView() {
   const tree = qs('#file-tree-nav');
   const outline = qs('#file-tree-outline');
-  const contextHeader = qs('#sidebar-context-header');
+  const sectionTitle = qs('#sidebar-section-title');
+  const sectionKicker = qs('#sidebar-section-kicker');
   const searchBtn = qs('#sidebar-search-btn');
   const newFileBtn = qs('#sidebar-new-file-btn');
 
@@ -2427,74 +2539,64 @@ function updateSidebarView() {
     outline?.classList.add('hidden');
     searchBtn?.classList.remove('icon-placeholder');
     newFileBtn?.classList.remove('hidden');
-    contextHeader?.classList.remove('hidden');
+    if (sectionKicker) sectionKicker.textContent = 'FILES';
+    if (sectionTitle) sectionTitle.textContent = t('main.files');
   } else {
     tree?.classList.add('hidden');
     outline?.classList.remove('hidden');
     searchBtn?.classList.add('icon-placeholder');
     newFileBtn?.classList.add('hidden');
-    // 大纲视图下两个图标都不可用，整行收起，标题行不再留空
-    contextHeader?.classList.add('hidden');
+    if (sectionKicker) sectionKicker.textContent = 'OUTLINE';
+    if (sectionTitle) sectionTitle.textContent = t('main.outline');
     generateOutline();
   }
-  // 分段控件跟随当前侧栏内容
-  const activeView = currentSidebarView === 'outline' ? 'outline' : 'files';
-  document.querySelectorAll('[data-sidebar-view]').forEach(item => {
-    const isActive = item.dataset.sidebarView === activeView;
-    item.classList.toggle('is-active', isActive);
-    item.setAttribute('aria-selected', isActive ? 'true' : 'false');
-  });
-
   // Hide search when switching views
-  qs('#sidebar-search')?.classList.add('hidden');
-  const searchInput = qs('#sidebar-search-input');
-  if (searchInput) searchInput.value = '';
+  closeSearch();
 }
 
 function setWorkspacePanel(panel) {
+  disposeWorkspacePanel?.();
+  disposeWorkspacePanel = null;
+  workspacePanel = panel;
+  document.querySelectorAll('[data-workspace-nav]').forEach(item => {
+    item.classList.toggle('active', item.dataset.workspaceNav === panel);
+  });
+
+  const documentContext = qs('#sidebar-document-context');
   const documentView = qs('#editor-document-view');
   const workspaceHost = qs('#editor-workspace-host');
   if (!documentView || !workspaceHost) return;
 
-  const isSettings = panel === 'settings';
-
-  if (!isSettings) {
-    disposeWorkspacePanel?.();
-    disposeWorkspacePanel = null;
-  }
-  workspacePanel = isSettings ? 'settings' : 'documents';
-  document.querySelectorAll('[data-workspace-nav]').forEach(item => {
-    item.classList.toggle('active', item.dataset.workspaceNav === workspacePanel);
-  });
-
-  // 侧栏（文件树 / 大纲）在主区域切到设置时保持不动：既不清空内容，也不重置选择。
-  qs('#sidebar-document-context')?.classList.remove('hidden');
-  workspaceHost.innerHTML = '';
-
-  if (!isSettings) {
+  if (panel === 'files' || panel === 'outline') {
+    currentSidebarView = panel === 'files' ? 'filetree' : 'outline';
+    documentContext?.classList.remove('hidden');
     documentView.classList.remove('hidden');
     workspaceHost.classList.add('hidden');
+    workspaceHost.innerHTML = '';
     updateSidebarView();
     return;
   }
 
+  documentContext?.classList.add('hidden');
   documentView.classList.add('hidden');
   workspaceHost.classList.remove('hidden');
-  void openSettingsModal({
-    container: workspaceHost,
-    onClose: () => {
-      // 关闭前记下侧栏当前展示的内容，重建 DOM 之后再恢复，避免被打回文件树。
-      const sidebarView = currentSidebarView;
-      setWorkspacePanel('documents');
-      renderEditor();
-      currentSidebarView = sidebarView;
-      setSidebarView(sidebarView);
-    },
-  }).then(handle => {
-    if (workspacePanel === 'settings') {
-      disposeWorkspacePanel = () => handle?.dispose?.();
-    }
-  });
+  workspaceHost.innerHTML = '';
+
+  if (panel === 'settings') {
+    void openSettingsModal({
+      container: workspaceHost,
+      onClose: () => {
+        setWorkspacePanel('files');
+        renderEditor();
+      },
+    }).then(handle => {
+      if (workspacePanel === 'settings') {
+        disposeWorkspacePanel = () => handle?.dispose?.();
+      }
+    });
+    return;
+  }
+
 }
 
 function ensureFindReplacePanel() {
@@ -2699,7 +2801,7 @@ function focusFindMatch(match) {
     .find(element => element.dataset.blockId === match.blockId);
   if (!block) return;
   const index = Number(block.dataset.blockIndex);
-  if (Number.isInteger(index) && index !== activeBlockIndex) void activateBlock(index);
+  if (Number.isInteger(index) && index !== activeBlockIndex) activateBlock(index);
   const rendered = block.querySelector('.block-rendered[contenteditable="true"]');
   if (rendered) {
     rendered.focus();
@@ -2727,12 +2829,6 @@ function setContentEditableSelection(root, start, end) {
   let endOffset = 0;
 
   while (node) {
-    // 排版空白节点不参与计数，否则模型偏移会被映射到 `<ul>` 与 `<li>` 之间的换行上，
-    // 光标落到列表结构外面，接着敲的字符就插到了行首。
-    if (isLayoutWhitespaceNode(node)) {
-      node = walker.nextNode();
-      continue;
-    }
     const length = node.textContent?.length || 0;
     if (!startNode && start <= offset + length) {
       startNode = node;
@@ -2788,10 +2884,11 @@ function replaceCurrentFindMatch() {
   const transaction = session.createTransaction({ source: 'find-replace' }).replace(block.id, nextRaw);
   const result = session.apply(transaction);
   const caret = match.start + replacement.length;
-  setModelSelection(createSelection(
+  session.selection = createSelection(
     createPosition(block.id, caret),
     createPosition(block.id, caret),
-  ));
+  );
+  state.selection = session.selection;
   state.currentContent = serializeDocument(result.document);
   state.isDirty = true;
   syncIncrementalBlocks(result.changedBlockIds);
@@ -2856,6 +2953,78 @@ function replaceAllFindMatches() {
 }
 
 let searchVisible = false;
+let searchDebounceTimer = null;
+let searchRequestSeq = 0;
+
+const SEARCH_RESULT_LIMIT = 30;
+const SEARCH_DEBOUNCE_MS = 180;
+
+// 搜索框接管侧栏：有查询时用全文检索结果替换文件树，清空后恢复。
+function setSearchResultMode(active) {
+  // 大纲视图下文件树本来就隐藏，恢复时不能把它强行打开。
+  const outline = qs('#file-tree-outline');
+  const outlineActive = outline ? !outline.classList.contains('hidden') : false;
+  qs('#file-tree-nav')?.classList.toggle('hidden', active || outlineActive);
+  qs('#sidebar-search-results')?.classList.toggle('hidden', !active);
+}
+
+function renderSearchResultsPanel(result, query) {
+  const panel = qs('#sidebar-search-results');
+  if (!panel) return;
+  const summary = renderSearchSummary(result, {
+    format: values => t('main.searchSummary', values),
+  });
+  panel.innerHTML = summary
+    ? `<div class="search-results-summary">${escapeHtml(summary)}</div>${renderSearchResultsHtml(result, {
+      root: state.docDir,
+      emptyText: t('main.searchNoResults'),
+    })}`
+    : renderSearchResultsHtml(result, { root: state.docDir, emptyText: t('main.searchNoResults') });
+}
+
+async function performSearch(query, { searcher = SearchDocuments } = {}) {
+  const trimmed = String(query || '').trim();
+  const panel = qs('#sidebar-search-results');
+  if (!trimmed) {
+    searchRequestSeq++;
+    setSearchResultMode(false);
+    if (panel) panel.innerHTML = '';
+    return;
+  }
+  setSearchResultMode(true);
+  const seq = ++searchRequestSeq;
+  if (panel) panel.innerHTML = `<div class="search-results-empty">${escapeHtml(t('main.searching'))}</div>`;
+  try {
+    const result = await searcher(trimmed, SEARCH_RESULT_LIMIT);
+    if (seq !== searchRequestSeq) return; // 丢弃过期响应，避免旧结果覆盖新查询
+    if (result?.unsupported) {
+      if (panel) panel.innerHTML = `<div class="search-results-empty">${escapeHtml(t('main.searchUnsupported'))}</div>`;
+      return;
+    }
+    renderSearchResultsPanel(result, trimmed);
+  } catch (err) {
+    if (seq !== searchRequestSeq) return;
+    if (panel) panel.innerHTML = `<div class="search-results-empty">${escapeHtml(t('main.searchFailed'))}</div>`;
+  }
+}
+
+function scheduleSearch(query) {
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => performSearch(query), SEARCH_DEBOUNCE_MS);
+}
+
+function closeSearch() {
+  searchVisible = false;
+  qs('#sidebar-search')?.classList.add('hidden');
+  const input = qs('#sidebar-search-input');
+  if (input) input.value = '';
+  clearTimeout(searchDebounceTimer);
+  searchRequestSeq++;
+  setSearchResultMode(false);
+  const panel = qs('#sidebar-search-results');
+  if (panel) panel.innerHTML = '';
+}
+
 function toggleSearch() {
   searchVisible = !searchVisible;
   const searchBox = qs('#sidebar-search');
@@ -2863,18 +3032,17 @@ function toggleSearch() {
     searchBox?.classList.remove('hidden');
     qs('#sidebar-search-input')?.focus();
   } else {
-    searchBox?.classList.add('hidden');
-    qs('#sidebar-search-input').value = '';
-    filterFiles('');
+    closeSearch();
   }
 }
 
-function filterFiles(query) {
-  const items = document.querySelectorAll('.file-item');
-  items.forEach(item => {
-    const name = item.querySelector('.file-item-name')?.textContent || '';
-    item.style.display = name.toLowerCase().includes(query.toLowerCase()) ? '' : 'none';
-  });
+async function openSearchResult(path) {
+  if (!path) return;
+  try {
+    await openDocumentByPath(path);
+  } catch (err) {
+    showAppToast(t('main.recentFileUnavailable', { name: path.split('/').pop() }));
+  }
 }
 
 function generateOutline() {
@@ -2958,14 +3126,9 @@ function hookSidebarResize() {
 }
 
 function hookEditorEvents() {
-  // 左侧导航切换（应用导航：设置）
+  // 左侧导航切换
   document.querySelectorAll('[data-workspace-nav]').forEach(item => {
     item.addEventListener('click', () => setWorkspacePanel(item.dataset.workspaceNav));
-  });
-
-  // 侧栏内容切换（文件树 / 大纲合并后的分段控件）
-  document.querySelectorAll('[data-sidebar-view]').forEach(item => {
-    item.addEventListener('click', () => setSidebarView(item.dataset.sidebarView));
   });
 
   // 面板开关（折叠/展开文件树侧栏）
@@ -3028,7 +3191,24 @@ function hookEditorEvents() {
   qs('#sidebar-search-btn')?.addEventListener('click', toggleSearch);
 
   // 搜索输入
-  qs('#sidebar-search-input')?.addEventListener('input', (e) => filterFiles(e.target.value));
+  qs('#sidebar-search-input')?.addEventListener('input', (e) => scheduleSearch(e.target.value));
+
+qs('#sidebar-search-input')?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    const first = qs('#sidebar-search-results .search-result');
+    if (first) openSearchResult(first.dataset.searchPath);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    closeSearch();
+  }
+});
+
+qs('#sidebar-search-results')?.addEventListener('click', (event) => {
+  const item = event.target.closest?.('.search-result');
+  if (!item) return;
+  openSearchResult(item.dataset.searchPath);
+});
 
   // 大纲定位
   qs('#outline-list')?.addEventListener('click', (e) => {
@@ -3051,7 +3231,7 @@ function hookEditorEvents() {
     }
     const index = parseInt(item.dataset.blockIndex || '', 10);
     if (Number.isNaN(index)) return;
-    void activateBlock(index);
+    activateBlock(index);
     qs('#block-editor')?.querySelectorAll('.block')[index]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
 
@@ -3062,7 +3242,12 @@ function hookEditorEvents() {
   hookSidebarResize();
 
   // 文档操作
+  qs('#btn-history')?.addEventListener('click', () => safety.openHistory());
   qs('#btn-delete-doc')?.addEventListener('click', deleteCurrentDocument);
+  qs('#btn-conflict-save-copy')?.addEventListener('click', () => {
+    void saveCurrentDoc(true);
+  });
+  qs('#btn-conflict-reload')?.addEventListener('click', reloadExternalVersion);
 
   // === 源码编辑器事件 ===
   const sourceEditor = qs('#editor-source');
@@ -3082,6 +3267,15 @@ function hookEditorEvents() {
         toggleSourceMode();
         return;
       }
+      // textarea 里 Tab 默认是「切焦点」，在编辑器里必须当缩进用，否则按一下就跳出编辑区。
+      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          outdentSourceLine(sourceEditor);
+        } else {
+          insertSourceText(sourceEditor, '  ');
+        }
+      }
     });
   }
 
@@ -3095,6 +3289,28 @@ function hookEditorEvents() {
 // ============================================================
 // 源码模式切换
 // ============================================================
+// textarea 的 setRangeText 不会派发 input，脏标记与自动保存在 input 监听里，必须手动补一发。
+function insertSourceText(textarea, text) {
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  textarea.setRangeText(text, start, end, 'end');
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+// Shift+Tab：只退光标所在行的缩进，最多退两个空格或一个 tab。
+function outdentSourceLine(textarea) {
+  const caret = textarea.selectionStart;
+  const lineStart = textarea.value.lastIndexOf('\n', caret - 1) + 1;
+  const leading = /^[ \t]*/.exec(textarea.value.slice(lineStart))[0];
+  if (!leading) return;
+  const width = leading.startsWith('\t') ? 1 : Math.min(2, leading.length);
+  const removedBeforeCaret = Math.max(0, Math.min(width, caret - lineStart));
+  textarea.setRangeText('', lineStart, lineStart + width, 'preserve');
+  textarea.selectionStart = caret - removedBeforeCaret;
+  textarea.selectionEnd = caret - removedBeforeCaret;
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 function toggleSourceMode() {
   captureBlockSelection();
   state.sourceMode = !state.sourceMode;
@@ -3131,12 +3347,17 @@ function toggleSourceMode() {
       blockEditor.innerHTML = buildBlockEditorHtml(md);
       hookBlockEvents();
     }
+    // 模板里渲染出来的块默认都是 contenteditable=false，activeBlockIndex 也刚被重置成 0，
+    // 不显式激活一块的话，切回来之后点任何位置都进不了编辑态——整篇只能看不能改。
+    // 用进源码模式前停留的块做落点，避免长文档被拉回顶部。
+    const restoreIndex = Number.isInteger(state.selectionIndex) ? state.selectionIndex : 0;
     state.selection = null;
     state.selectionIndex = 0;
     const parseResult = getLastParseResult();
     state.editorSession = parseResult?.document
       ? createEditorSession(parseResult.document, null)
       : null;
+    activateBlock(restoreIndex);
     restoreBlockSelection();
     if (modeIndicator) {
       modeIndicator.innerHTML = `<svg data-lucide="eye" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.5"></svg>`;
@@ -3147,6 +3368,39 @@ function toggleSourceMode() {
     updateWordCount();
   }
   refreshFindReplaceMatches();
+}
+
+function handleEditorKeydown(e) {
+  const isCmd = e.metaKey || e.ctrlKey;
+
+  if (isCmd && e.key === 's') {
+    e.preventDefault();
+    saveCurrentDoc();
+    return;
+  }
+
+  if (isCmd && e.key === 'b') {
+    e.preventDefault();
+    document.execCommand('bold');
+    return;
+  }
+
+  if (isCmd && e.key === 'i') {
+    e.preventDefault();
+    document.execCommand('italic');
+    return;
+  }
+
+  if (isCmd && e.key === '/') {
+    e.preventDefault();
+    toggleSourceMode();
+    return;
+  }
+
+  // Enter in empty list item — insert <br>
+  if (e.key === 'Enter') {
+    setTimeout(updateWordCount, 0);
+  }
 }
 
 function updateWordCount() {
@@ -3172,6 +3426,26 @@ function updateWordCount() {
   setStatValue('#stat-lines', stats.lines);
 }
 
+/** 用模型块直接构造 DOM，避免依赖 Markdown 重新解析生成的临时 id。 */
+function createBlockElementFromModel(block) {
+  const element = document.createElement('div');
+  element.className = getBlockClassName(block, false);
+  element.dataset.blockId = block.id;
+  element.dataset.blockType = block.type;
+  const source = document.createElement('div');
+  source.className = 'block-source';
+  source.contentEditable = 'false';
+  source.hidden = true;
+  source.textContent = block.raw || '\u200B';
+  const rendered = document.createElement('div');
+  rendered.className = 'block-rendered';
+  rendered.contentEditable = 'false';
+  rendered.spellcheck = true;
+  element.append(source, rendered);
+  renderBlockFromSource(source, element);
+  return element;
+}
+
 function syncIncrementalBlocks(changedBlockIds) {
   const session = state.editorSession;
   if (!session?.document) return;
@@ -3186,10 +3460,15 @@ function syncIncrementalBlocks(changedBlockIds) {
     expectedIds.add(block.id);
     let element = root.querySelector(`[data-block-id="${block.id}"]`);
     if (!element) {
-      element = createBlockElement(block);
+      // 不能拿序列化后的 Markdown 再解析来补块：撤销/重做恢复出来的块 id
+      // 与重新解析生成的 id 对不上，块会补不进来、内容凭空消失。
+      element = createBlockElementFromModel(block);
       root.insertBefore(element, cursor);
       changed.add(block.id);
-    } else if (element !== cursor) {
+      cursor = element.nextSibling;
+      continue;
+    }
+    if (element !== cursor) {
       root.insertBefore(element, cursor);
     } else {
       cursor = cursor.nextSibling;
@@ -3206,9 +3485,8 @@ function syncIncrementalBlocks(changedBlockIds) {
   for (const element of [...root.querySelectorAll('.block')]) {
     if (!expectedIds.has(element.dataset.blockId)) element.remove();
   }
-  // DOM 顺序可能变过（插入/重排/删除）：重新编号，否则点击/激活会按旧索引找错块。
-  root.querySelectorAll('.block').forEach((element, index) => {
-    element.dataset.blockIndex = String(index);
+  [...root.querySelectorAll('.block')].forEach((element, position) => {
+    element.dataset.blockIndex = String(position);
   });
   hookBlockEvents();
   restoreBlockSelection();
@@ -3225,9 +3503,6 @@ function applyHistoryResult(result, action = 'history') {
       .findIndex(block => block.id === result.selection.anchor.blockId)
     : null;
   syncIncrementalBlocks(result.changedBlockIds);
-  // 撤销/重做可能把结构改回去（例如把两块合并成一块）：原来的 .block.active 已经不在了，
-  // 不交还可编辑焦点的话整屏都不可编辑（打字/回车都没反应）。
-  focusBlockForSelection(result.selection);
   const editor = qs('#block-editor');
   if (editor) {
     editor.dataset.editorRevision = String(result.document.version);
@@ -3246,29 +3521,9 @@ function redoEditor() {
   applyHistoryResult(state.editorSession?.redo(), 'redo');
 }
 
-// 在可视区执行编辑器命令：把 DOM 选区换算成模型 raw 偏移（补上 #、>、- 等前缀）再交给命令注册表。
-// 可视区文本不含这些前缀，直接用 DOM 偏移会让命令在标题/引用/列表块里插错位置。
-function executeRenderedEditorCommand(name, args = {}) {
-  const session = state.editorSession;
-  const block = document.activeElement?.closest?.('.block') || qs('#block-editor .block.active');
-  const rendered = block?.querySelector('.block-rendered');
-  const blockId = block?.dataset.blockId;
-  const modelBlock = blockId ? session?.document.getBlock(blockId) : null;
-  if (!session || !rendered || !modelBlock) return null;
-  const prefix = blockMarkdownPrefix(modelBlock);
-  const offsets = renderedSelectionOffsets(rendered) || { start: 0, end: 0 };
-  const toRaw = value => Math.max(0, Math.min(modelBlock.raw.length, value + prefix));
-  session.selection = createSelection(
-    createPosition(blockId, toRaw(offsets.start)),
-    createPosition(blockId, toRaw(offsets.end)),
-  );
-  return executeEditorCommand(name, args, { capture: false });
-}
-
-function executeEditorCommand(name, args = {}, { capture = true } = {}) {
+function executeEditorCommand(name, args = {}) {
   if (!state.editorSession) return null;
-  // 可视区已经自己把 DOM 选区换算成模型偏移时，不要再让 captureBlockSelection 覆盖它。
-  if (capture) captureBlockSelection();
+  captureBlockSelection();
   const result = editorCommands.execute(name, {
     session: state.editorSession,
     ...args,
@@ -3299,20 +3554,26 @@ function captureBlockSelection() {
     const block = editable.closest('.block');
     const blockId = block?.dataset.blockId;
     if (blockId) {
-      // DOM 文本里没有 Markdown 前缀（#、>、- ），模型偏移要补回去；同时保留整个选区而不只是光标，
-      // 否则「选中一段文字再按 Cmd+B」只会作用在光标处。
-      const prefix = blockMarkdownPrefix(state.editorSession?.document?.getBlock(blockId));
-      const clamp = value => Math.max(0, value + prefix);
-      const start = clamp(getEditableTextOffset(editable, domSelection.anchorNode, domSelection.anchorOffset));
-      const end = clamp(getEditableTextOffset(editable, domSelection.focusNode, domSelection.focusOffset));
+      const offset = getEditableTextOffset(editable, domSelection.anchorNode, domSelection.anchorOffset);
+      // 选区终点必须一起带上：只取 anchor 会让「选中文本 + Cmd+E / 高亮」变成插入占位符。
+      let headOffset = offset;
+      const focusNode = domSelection.focusNode;
+      if (focusNode) {
+        const focusEditable = focusNode.nodeType === Node.ELEMENT_NODE
+          ? focusNode.closest?.('.block-rendered')
+          : focusNode.parentElement?.closest?.('.block-rendered');
+        if (focusEditable === editable) {
+          headOffset = getEditableTextOffset(editable, focusNode, domSelection.focusOffset);
+        }
+      }
       state.selection = createSelection(
-        createPosition(blockId, Math.min(start, end)),
-        createPosition(blockId, Math.max(start, end)),
+        createPosition(blockId, offset),
+        createPosition(blockId, headOffset),
       );
       if (state.editorSession) state.editorSession.selection = state.selection;
       state.selectionIndex = Number(block.dataset.blockIndex);
       root.dataset.selectionBlock = blockId;
-      root.dataset.selectionOffset = String(start);
+      root.dataset.selectionOffset = String(offset);
       return;
     }
   }
@@ -3336,35 +3597,6 @@ function captureBlockSelection() {
   }
 }
 
-// 把选区所在的块提升为「唯一可编辑块」。
-// 撤销/重做、合并块之后，原来的 .block.active 元素可能已经被移除，结果是整屏没有任何可编辑块：
-// 打字、回车都没有反应，必须先点一下块才能继续。这里按选区把可编辑态交还回去。
-function activateBlockForSelection(selection = state.selection) {
-  const blockId = selection?.anchor?.blockId;
-  const root = qs('#block-editor');
-  if (!root || !blockId) return false;
-  const target = root.querySelector(`.block[data-block-id="${blockId}"]`);
-  if (!target) return false;
-  for (const element of root.querySelectorAll('.block')) {
-    const isTarget = element === target;
-    if (!isTarget && element.classList.contains('active')) element.classList.remove('active');
-    const rendered = element.querySelector('.block-rendered');
-    if (rendered && !isTarget && rendered.contentEditable === 'true') rendered.contentEditable = 'false';
-  }
-  target.classList.add('active');
-  const rendered = target.querySelector('.block-rendered');
-  if (rendered) rendered.contentEditable = 'true';
-  activeBlockIndex = Number(target.dataset.blockIndex);
-  state.selectionIndex = activeBlockIndex;
-  return true;
-}
-
-// 结构变化后的统一收尾：先恢复可编辑块，再让 restoreBlockSelection 把光标放进去。
-function focusBlockForSelection(selection = state.selection) {
-  if (!activateBlockForSelection(selection)) return;
-  restoreBlockSelection();
-}
-
 function restoreBlockSelection() {
   if (state.sourceMode || !state.selection) return;
   const root = qs('#block-editor');
@@ -3373,10 +3605,7 @@ function restoreBlockSelection() {
     const activeRendered = root.querySelector('.block.active .block-rendered[contenteditable="true"]');
     if (activeRendered && state.selection?.anchor?.blockId === activeRendered.closest('.block')?.dataset.blockId) {
       activeRendered.focus();
-      // state.selection 存的是模型 raw 偏移，可视区要去掉 Markdown 前缀才是 DOM 偏移。
-      const prefix = blockMarkdownPrefix(state.editorSession?.document?.getBlock(state.selection.anchor.blockId));
-      const toDom = value => Math.max(0, value - prefix);
-      setContentEditableSelection(activeRendered, toDom(state.selection.anchor.offset), toDom(state.selection.head.offset));
+      setContentEditableSelection(activeRendered, state.selection.anchor.offset, state.selection.head.offset);
       root.dataset.selectionRestored = 'true';
       return;
     }
@@ -3409,6 +3638,7 @@ function scheduleAutoSave() {
   clearTimeout(autoSaveTimer);
   updateTitleDirty();
   void safety.persistRecoverySnapshot();
+  if (state.currentDoc?.path && state.externalConflictPath === state.currentDoc.path) return;
   void scheduleEditorShadowComparison(getCurrentMd());
   void parserWorker.compare(getCurrentMd()).then(result => {
     const editor = qs('#block-editor');
@@ -3418,6 +3648,7 @@ function scheduleAutoSave() {
   // 内容仍由上面的恢复快照保护，用户主动保存（Cmd+S / 菜单保存）时再选择位置。
   autoSaveTimer = setTimeout(() => {
     if (!state.currentDoc?.path) return;
+    if (state.externalConflictPath === state.currentDoc.path) return;
     saveCurrentDoc();
   }, getSetting('editor.autosaveDelay', 2000));
 }
@@ -3426,9 +3657,36 @@ let saveInProgress = false;
 let savePending = false;
 let saveAsPending = false;
 let activeSavePromise = null;
+let conflictPromptedForPath = null;
+
+async function handleExternalModification(doc) {
+  if (!doc?.path) return;
+  state.externalConflictPath = doc.path;
+  state.isDirty = true;
+  updateTitleDirty();
+  void safety.persistRecoverySnapshot();
+  if (conflictPromptedForPath === doc.path) return;
+  conflictPromptedForPath = doc.path;
+  const choice = await safety.confirmAction({
+    title: t('main.externalConflictTitle'),
+    message: t('main.externalConflictMessage', { name: doc.name }),
+    confirmLabel: t('main.saveDraftAsCopy'),
+    cancelLabel: t('main.keepDraft'),
+    danger: false,
+  });
+  conflictPromptedForPath = null;
+  if (choice && state.currentDoc?.path === doc.path) {
+    // The save loop is still active; let its next iteration perform Save As.
+    saveAsPending = true;
+    savePending = true;
+  }
+}
 
 async function saveCurrentDoc(saveAs = false) {
-  if (saveAs) saveAsPending = true;
+  if (saveAs) {
+    saveAsPending = true;
+    conflictPromptedForPath = null;
+  }
   savePending = true;
   if (saveInProgress && activeSavePromise) return activeSavePromise;
 
@@ -3467,6 +3725,7 @@ async function performSave(saveAs = false) {
     if (state.currentDoc === docSnapshot || nextDoc) {
       state.currentContent = md;
       state.persistedContent = md;
+      state.externalConflictPath = null;
       state.currentDoc.name = fileNameWithoutExt(state.currentDoc.name) + '.md';
     }
     const sameTargetDoc = nextDoc ? state.currentDoc === nextDoc : state.currentDoc === docSnapshot;
@@ -3484,15 +3743,19 @@ async function performSave(saveAs = false) {
     if (!docSnapshot && !state.isDirty && !saveAs && (!md || !md.trim())) return;
 
     try {
-      const doc = await SaveDocumentAs(md);
+      const doc = await SaveDocumentAs(md, state.externalConflictPath || '');
       if (doc) {
         finishSaveState(doc);
         await safety.clearRecoverySnapshot();
         try { AddRecentFile(doc.path, doc.name); } catch (e) {}
         const dir = doc.path.substring(0, doc.path.lastIndexOf('/'));
         state.docDir = dir;
-        // 保存 / 另存为后保持侧栏当前状态，不再自动展开。
+        state.sidebarCollapsed = false;
         state.expandedDirs.clear();
+        const container = qs('#file-tree-container');
+        container?.classList.remove('collapsed');
+        applySidebarWidth(state.sidebarWidth);
+        syncSidebarToggleState();
         const nav = qs('#file-tree-nav');
         if (nav) nav.innerHTML = '<div class="sidebar-empty">加载中...</div>';
         try {
@@ -3519,18 +3782,27 @@ async function performSave(saveAs = false) {
       }
     } catch (e) {
       const msg = typeof e === 'string' ? e : (e && e.message);
-      if (msg !== 'canceled') console.error('save error:', e);
+      if (msg !== 'canceled') {
+        console.error('save error:', e);
+        showAppToast(t('main.saveFailed', { message: msg || String(e) }), { error: true });
+      }
     }
     return;
   }
 
   if (!state.isDirty) return;
 
+  if (state.externalConflictPath === docSnapshot.path) {
+    await handleExternalModification(docSnapshot);
+    return;
+  }
+
   try {
-    await WriteDocument(docSnapshot.path, md);
+    await WriteDocumentIfUnchanged(docSnapshot.path, state.persistedContent, md);
     if (stillSameDoc()) {
       state.currentContent = md;
       state.persistedContent = md;
+      state.externalConflictPath = null;
       if (contentUnchanged()) {
         state.isDirty = false;
       } else {
@@ -3541,8 +3813,17 @@ async function performSave(saveAs = false) {
     await safety.clearRecoverySnapshot();
     updateTitleDirty();
   } catch (e) {
+    if (isExternalModificationError(e)) {
+      await handleExternalModification(docSnapshot);
+      return;
+    }
     updateTitleDirty();
     console.error('save error:', e);
+    if (isLegacyWorkspaceSaveError(e)) {
+      showAppToast(t('main.legacyWorkspaceSaveBlocked'), { error: true });
+    } else {
+      showAppToast(t('main.saveFailed', { message: e?.message || String(e) }), { error: true });
+    }
   }
 }
 
@@ -3562,6 +3843,7 @@ function updateTitleDirty() {
     void safety.clearRecoverySnapshot();
   }
   void SetPendingChanges(state.isDirty ? 1 : 0, state.currentDoc?.name || `${t('main.untitled')}.md`);
+  updateConflictBar();
   const titleEl = qs('#editor-title');
   if (!titleEl) return;
   const name = state.currentDoc ? fileNameWithoutExt(state.currentDoc.name) : t('main.untitled');
@@ -3572,13 +3854,73 @@ async function restoreDocumentSnapshot(snapshot) {
   state.currentDoc = snapshot.currentDoc || state.currentDoc;
   state.currentContent = snapshot.content || '';
   state.persistedContent = snapshot.persistedContent ?? state.persistedContent ?? '';
+  state.externalConflictPath = snapshot.externalConflictPath || null;
   state.isDirty = true;
   renderEditor();
 }
 
+function updateConflictBar() {
+  const bar = qs('#external-conflict-bar');
+  if (!bar) return;
+  const visible = Boolean(
+    state.currentDoc?.path
+    && state.externalConflictPath === state.currentDoc.path,
+  );
+  bar.classList.toggle('hidden', !visible);
+}
+
+async function reloadExternalVersion() {
+  const doc = state.currentDoc;
+  if (!doc?.path || state.externalConflictPath !== doc.path) return false;
+  const confirmed = await safety.confirmAction({
+    title: t('main.reloadExternalConfirmTitle'),
+    message: t('main.reloadExternalConfirmMessage'),
+    confirmLabel: t('main.reloadExternalConfirm'),
+    cancelLabel: t('main.keepDraft'),
+    danger: true,
+  });
+  if (!confirmed || state.currentDoc !== doc) return false;
+
+  try {
+    const content = await ReadDocument(doc.path);
+    if (state.currentDoc !== doc) return false;
+    clearTimeout(autoSaveTimer);
+    conflictPromptedForPath = null;
+    saveAsPending = false;
+    state.currentContent = content;
+    state.persistedContent = content;
+    state.externalConflictPath = null;
+    state.isDirty = false;
+    state.selection = null;
+    state.selectionIndex = null;
+    state.editorSession = null;
+    compositionController.cancel();
+    resetParseResult();
+    await safety.clearRecoverySnapshot();
+    renderEditor();
+    saveAppState();
+    return true;
+  } catch (error) {
+    showAppToast(t('main.reloadExternalFailed', {
+      message: error?.message || String(error),
+    }), { error: true });
+    return false;
+  }
+}
+
 async function deleteCurrentDocument() {
   if (!state.currentDoc) return;
-  if (!confirm(t('main.deleteConfirm'))) return;
+  if (state.externalConflictPath === state.currentDoc.path) {
+    await safety.showAlert(t('main.externalConflictDeleteBlocked'));
+    return;
+  }
+  const confirmed = await safety.confirmAction({
+    title: t('main.delete'),
+    message: t('main.deleteConfirm'),
+    confirmLabel: t('main.delete'),
+    danger: true,
+  });
+  if (!confirmed) return;
   try {
     if (state.currentDoc.path) {
       await DeleteDocument(state.currentDoc.path);
@@ -3590,7 +3932,7 @@ async function deleteCurrentDocument() {
     state.isDirty = false;
     await initLibrary();
   } catch (error) {
-    alert(`删除失败：${error.message || error}`);
+    await safety.showAlert(t('fileTree.deleteFailed', { message: error?.message || error }));
   }
 }
 
@@ -3623,30 +3965,12 @@ async function init() {
   // 关闭守卫必须在恢复流程之前注册，否则恢复文档后提前返回会导致应用无法关闭。
   try {
     EventsOn('app:before-close', async () => {
-      // 没有未保存的修改：直接关闭，不再弹任何提示。
+      await saveCurrentDoc(false);
       if (!state.isDirty) {
         await ConfirmClose();
-        return;
+      } else {
+        await safety.showAlert(t('main.closeSaveFailed'));
       }
-      const choice = await safety.confirmUnsavedChanges(
-        state.currentDoc?.name || `${t('main.untitled')}.md`,
-      );
-      if (choice === 'save') {
-        await saveCurrentDoc(false);
-        if (!state.isDirty) {
-          await ConfirmClose();
-        } else {
-          showAppToast('保存未完成，已取消关闭。', { error: true });
-        }
-        return;
-      }
-      if (choice === 'discard') {
-        // 主动丢弃后清掉恢复快照，避免下次启动又被恢复回来。
-        await safety.clearRecoverySnapshot();
-        await ConfirmClose();
-        return;
-      }
-      // 取消：保持窗口打开，下次关闭仍会再次询问。
     });
   } catch (e) {}
 
@@ -3678,13 +4002,6 @@ async function init() {
   // 菜单栏保存事件监听（Wails 开发模式热重载时可能失败）
   try { EventsOn('menu:save', () => { saveCurrentDoc(false); }); } catch (e) {}
   try { EventsOn('menu:saveas', () => { saveCurrentDoc(true); }); } catch (e) {}
-
-  // 记住窗口尺寸：拖动窗口后防抖上报给主进程，下次启动按上次的尺寸打开（见 main.go 的 WindowSize）。
-  if (!isBrowserMode()) {
-    window.addEventListener('resize', debounce(() => {
-      void Promise.resolve(RememberWindowSize()).catch(() => {});
-    }, 400));
-  }
 
   window.addEventListener('beforeunload', (event) => {
     if (!state.isDirty) return;
@@ -3721,7 +4038,7 @@ async function init() {
     }
     if (matchesShortcut(e, getSetting('shortcuts.toggleSidebar', 'Cmd+Shift+B'))) {
       e.preventDefault();
-      setSidebarView(currentSidebarView === 'outline' ? 'files' : 'outline');
+      setWorkspacePanel(workspacePanel === 'outline' ? 'files' : 'outline');
       return;
     }
     if (matchesShortcut(e, getSetting('shortcuts.save', 'Cmd+S'))) {
@@ -3831,6 +4148,8 @@ const fileTree = createFileTreeModule({
   lucideIcons,
   openEditor,
   saveCurrentDoc,
+  resolveConflictBeforeNavigation: resolveExternalConflictBeforeNavigation,
+  showAlert: message => safety.showAlert(message, { title: t('dialog.error') }),
   onCurrentDocumentDeleted: handleTreeDocumentDeleted,
   t,
 });
@@ -3848,6 +4167,8 @@ const safety = createSafetyModule({
   lucideIcons,
   getCurrentMd,
   onContentRestored: restoreDocumentSnapshot,
+  onWorkspaceChanged: initLibrary,
+  t,
 });
 
 const settingsModule = createSettingsModule({
@@ -3927,6 +4248,7 @@ pluginRuntime = createAppPluginRuntime({
     listDocumentTree: NativeListDocumentTree,
     readDocument: NativeReadDocument,
     writeDocument: NativeWriteDocument,
+    writeDocumentIfUnchanged: NativeWriteDocumentIfUnchanged,
     writeImageAsset: NativeWriteImageAsset,
   },
   documentStoreService: {

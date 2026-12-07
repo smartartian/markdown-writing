@@ -10,6 +10,8 @@ export function ClearRecoveryState():Promise<void>;
 
 export function ConfirmClose():Promise<void>;
 
+export function CorePing():Promise<Record<string, any>>;
+
 export function CreateDocument(arg1:string,arg2:string):Promise<main.Document>;
 
 export function DeleteDocument(arg1:string):Promise<void>;
@@ -17,6 +19,8 @@ export function DeleteDocument(arg1:string):Promise<void>;
 export function DeleteUserPlugin(arg1:string):Promise<void>;
 
 export function DeleteUserTheme(arg1:string):Promise<void>;
+
+export function DocumentOutline(arg1:string):Promise<main.OutlineReport>;
 
 export function GetAppState():Promise<main.AppState>;
 
@@ -50,6 +54,8 @@ export function MenuSaveAs():Promise<void>;
 
 export function OpenDocumentFile():Promise<string>;
 
+export function OpenRecentDocument(arg1:string):Promise<string>;
+
 export function PurgeRecycleItem(arg1:number):Promise<void>;
 
 export function ReadDocument(arg1:string):Promise<string>;
@@ -57,6 +63,8 @@ export function ReadDocument(arg1:string):Promise<string>;
 export function ReadImageAsset(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function RememberWindowSize():Promise<void>;
+
+export function RemoveRecentFile(arg1:string):Promise<void>;
 
 export function RenameDocument(arg1:string,arg2:string):Promise<main.Document>;
 
@@ -72,6 +80,8 @@ export function SaveAppSetting(arg1:string,arg2:string):Promise<void>;
 
 export function SaveDocumentAs(arg1:string):Promise<main.Document>;
 
+export function SaveDocumentAsAvoidingPath(arg1:string,arg2:string):Promise<main.Document>;
+
 export function SaveExportFile(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function SaveRecoveryState(arg1:string):Promise<void>;
@@ -80,14 +90,20 @@ export function SaveUserPlugin(arg1:string,arg2:string):Promise<void>;
 
 export function SaveUserTheme(arg1:string,arg2:string):Promise<void>;
 
+export function SearchDocuments(arg1:string,arg2:number):Promise<main.SearchResult>;
+
 export function SelectDocumentDir():Promise<string>;
 
 export function SetApplicationIcon(arg1:string):Promise<void>;
 
 export function SetPendingChanges(arg1:number,arg2:string):Promise<void>;
 
+export function SyncSearchIndex():Promise<main.IndexSyncReport>;
+
 export function WindowSize():Promise<number|number>;
 
 export function WriteDocument(arg1:string,arg2:string):Promise<void>;
+
+export function WriteDocumentIfUnchanged(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function WriteImageAsset(arg1:string,arg2:string,arg3:string,arg4:string):Promise<string>;

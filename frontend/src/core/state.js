@@ -6,6 +6,7 @@ export const state = {
   currentDoc: null,
   currentContent: '',
   persistedContent: '',
+  externalConflictPath: null,
   selection: null,
   selectionIndex: null,
   lastCompositionTransaction: null,

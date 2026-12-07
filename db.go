@@ -21,7 +21,7 @@ type migration struct {
 // NewDB opens or creates the SQLite database in the config directory
 func NewDB(configDir string) (*DB, error) {
 	os.MkdirAll(configDir, 0755)
-	dbPath := filepath.Join(configDir, "markdown-writing.db")
+	dbPath := filepath.Join(configDir, dbFileName)
 	conn, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
@@ -196,10 +196,62 @@ func (d *DB) GetAllSettings() (map[string]string, error) {
 func (d *DB) AddRecentFile(path, name string) error {
 	_, err := d.conn.Exec(
 		`INSERT INTO recent_files(path,name,opened_at) VALUES(?,?,datetime('now'))
-		 ON CONFLICT(path) DO UPDATE SET opened_at=datetime('now')`,
+		 ON CONFLICT(path) DO UPDATE SET name=excluded.name, opened_at=datetime('now')`,
 		path, name,
 	)
 	return err
+}
+
+// RenameRecentFile migrates a recent-file entry after a document rename.
+// If both the old and new paths have entries, they are merged into one and
+// the most recent opened_at value is preserved.
+func (d *DB) RenameRecentFile(oldPath, newPath, newName string) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var count int
+	var openedAt string
+	if err := tx.QueryRow(
+		"SELECT COUNT(*), COALESCE(MAX(opened_at), datetime('now')) FROM recent_files WHERE path IN (?, ?)",
+		oldPath, newPath,
+	).Scan(&count, &openedAt); err != nil {
+		return err
+	}
+	if count == 0 {
+		return tx.Commit()
+	}
+
+	if _, err := tx.Exec(
+		`INSERT INTO recent_files(path,name,opened_at) VALUES(?,?,?)
+		 ON CONFLICT(path) DO UPDATE SET name=excluded.name, opened_at=excluded.opened_at`,
+		newPath, newName, openedAt,
+	); err != nil {
+		return err
+	}
+	if oldPath != newPath {
+		if _, err := tx.Exec("DELETE FROM recent_files WHERE path = ?", oldPath); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RemoveRecentFile drops a recent-file entry whose file is gone from disk.
+func (d *DB) RemoveRecentFile(path string) error {
+	_, err := d.conn.Exec("DELETE FROM recent_files WHERE path = ?", path)
+	return err
+}
+
+// IsRecentFile reports whether the path is recorded in the recent list.
+func (d *DB) IsRecentFile(path string) bool {
+	var count int
+	if err := d.conn.QueryRow("SELECT COUNT(*) FROM recent_files WHERE path = ?", path).Scan(&count); err != nil {
+		return false
+	}
+	return count > 0
 }
 
 func (d *DB) ListRecentFiles(limit int) ([]Document, error) {
@@ -244,15 +296,63 @@ type RecycleItem struct {
 	DeletedAt    string `json:"deletedAt"`
 }
 
-func (d *DB) AddRecycleItem(originalPath, storedPath, name string) (int64, error) {
-	result, err := d.conn.Exec(
+// AddRecycleItemAndRemoveRecent records a recycled file and removes it from
+// the recent-files list in the same transaction.
+func (d *DB) AddRecycleItemAndRemoveRecent(originalPath, storedPath, name string) (int64, error) {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.Exec(
 		"INSERT INTO recycle_bin(original_path, stored_path, name) VALUES(?,?,?)",
 		originalPath, storedPath, name,
 	)
 	if err != nil {
 		return 0, err
 	}
-	return result.LastInsertId()
+	if _, err := tx.Exec("DELETE FROM recent_files WHERE path = ?", originalPath); err != nil {
+		return 0, err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// RestoreRecycleItem moves a recycled item back into the recent-files list
+// and removes its recycle-bin record in one transaction.
+func (d *DB) RestoreRecycleItem(id int64, originalPath, name string) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
+		`INSERT INTO recent_files(path,name,opened_at) VALUES(?,?,datetime('now'))
+		 ON CONFLICT(path) DO UPDATE SET name=excluded.name, opened_at=datetime('now')`,
+		originalPath, name,
+	); err != nil {
+		return err
+	}
+	result, err := tx.Exec("DELETE FROM recycle_bin WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
 }
 
 func (d *DB) ListRecycleBin(limit int) ([]RecycleItem, error) {

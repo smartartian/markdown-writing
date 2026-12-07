@@ -1,7 +1,8 @@
-const STORAGE_KEY = 'markdown-writing-site-language';
+const STORAGE_KEY = 'primemark-site-language';
+const LEGACY_STORAGE_KEY = 'markdown-writing-site-language';
 
 const MESSAGES = {
-  'meta.title': { zh: 'Markdown Writing - 本地优先的 Markdown 桌面写作工具', en: 'Markdown Writing - Local-first Markdown Editor for macOS' },
+  'meta.title': { zh: 'Prime Mark - 本地优先的 Markdown 桌面写作工具', en: 'Prime Mark - Local-first Markdown Editor for macOS' },
   'meta.description': { zh: '面向 macOS Apple Silicon 的本地优先 Markdown 桌面写作工具，提供可靠保存、主题系统与插件管理。', en: 'A local-first Markdown editor for Apple Silicon Macs, with reliable saving, themes, and plugin management.' },
   'skip.link': { zh: '跳到主要内容', en: 'Skip to main content' },
   'nav.capabilities': { zh: '能力', en: 'Capabilities' },
@@ -35,7 +36,7 @@ const MESSAGES = {
   'preview.hint': { zh: '点击主题、文件或导出按钮体验', en: 'Try themes, files, or export' },
   'preview.title': { zh: '写作计划.md', en: 'writing-plan.md' },
   'preview.saved': { zh: '本地已保存', en: 'Saved locally' },
-  'preview.brand': { zh: 'Markdown Writing', en: 'Markdown Writing' },
+  'preview.brand': { zh: 'Prime Mark', en: 'Prime Mark' },
   'preview.files': { zh: '文件', en: 'Files' },
   'preview.outline': { zh: '大纲', en: 'Outline' },
   'preview.settings': { zh: '设置', en: 'Settings' },
@@ -154,11 +155,11 @@ const MESSAGES = {
   'download.title': { zh: '把下一篇文章，写在自己的磁盘上。', en: 'Write your next piece on your own disk.' },
   'download.lead': { zh: '当前版本仅支持 M1、M2、M3、M4 及后续 Apple Silicon 芯片。', en: 'The current release supports M1, M2, M3, M4, and later Apple Silicon chips.' },
   'download.requirement': { zh: '需要 macOS 与 Apple Silicon 芯片。应用当前未签名，首次打开请按系统提示确认。', en: 'Requires macOS and an Apple Silicon chip. The app is currently unsigned, so confirm the system prompt when opening it for the first time.' },
-  'updates.metaTitle': { zh: '更新记录 - Markdown Writing', en: 'Updates - Markdown Writing' },
-  'updates.metaDescription': { zh: '同步 Markdown Writing 在 GitHub Releases 发布的版本、时间和更新说明。', en: 'Version history, release dates, and notes synced from GitHub Releases.' },
+  'updates.metaTitle': { zh: '更新记录 - Prime Mark', en: 'Updates - Prime Mark' },
+  'updates.metaDescription': { zh: '同步 Prime Mark 在 GitHub Releases 发布的版本、时间和更新说明。', en: 'Version history, release dates, and notes synced from GitHub Releases.' },
   'updates.heroEyebrow': { zh: 'Release archive', en: 'Release archive' },
   'updates.heroTitle': { zh: '更新记录', en: 'Updates' },
-  'updates.heroLead': { zh: '这里展示 Markdown Writing 在 GitHub 发布的版本、时间和更新说明。官网不维护另一份版本列表。', en: 'Browse versions, dates, and notes published through GitHub Releases. The website does not maintain a separate release list.' },
+  'updates.heroLead': { zh: '这里展示 Prime Mark 在 GitHub 发布的版本、时间和更新说明。官网不维护另一份版本列表。', en: 'Browse versions, dates, and notes published through GitHub Releases. The website does not maintain a separate release list.' },
   'updates.source': { zh: '数据源', en: 'Source' },
   'updates.sourceHint': { zh: '版本数据来自 GitHub Releases', en: 'Release data comes from GitHub Releases' },
   'updates.waiting': { zh: '等待同步', en: 'Waiting to sync' },
@@ -176,11 +177,11 @@ const MESSAGES = {
   'updates.untitled': { zh: '未命名版本', en: 'Untitled release' },
   'updates.noNotes': { zh: '该版本暂未填写更新说明。', en: 'No release notes were provided for this version.' },
   'updates.originalNotes': { zh: '原始发布说明', en: 'Original release notes' },
-  'docs.metaTitle': { zh: '数据安全设计 - Markdown Writing', en: 'Data Safety - Markdown Writing' },
-  'docs.metaDescription': { zh: '了解 Markdown Writing 的保存、删除处理和恢复机制。', en: 'How Markdown Writing handles saves, deletions, and recovery.' },
+  'docs.metaTitle': { zh: '数据安全设计 - Prime Mark', en: 'Data Safety - Prime Mark' },
+  'docs.metaDescription': { zh: '了解 Prime Mark 的保存、删除处理和恢复机制。', en: 'How Prime Mark handles saves, deletions, and recovery.' },
   'docs.heroEyebrow': { zh: 'Data safety', en: 'Data safety' },
   'docs.heroTitle': { zh: '先保证不丢，再谈功能。', en: 'Protect the work first. Everything else follows.' },
-  'docs.heroLead': { zh: 'Markdown Writing 把本地文件视为唯一事实来源。保存、退出保护和恢复都围绕这条原则设计。', en: 'Markdown Writing treats local files as the source of truth. Saving, exit protection, and recovery are designed around that principle.' },
+  'docs.heroLead': { zh: 'Prime Mark 把本地文件视为唯一事实来源。保存、退出保护和恢复都围绕这条原则设计。', en: 'Prime Mark treats local files as the source of truth. Saving, exit protection, and recovery are designed around that principle.' },
   'docs.sidebarTitle': { zh: '安全设计', en: 'Safety design' },
   'docs.nav.principles': { zh: '设计原则', en: 'Principles' },
   'docs.nav.save': { zh: '保存流程', en: 'Save flow' },
@@ -221,10 +222,10 @@ const MESSAGES = {
   'docs.boundaries.item2': { zh: '应用数据目录保存被删除文件的副本与元数据，应纳入系统备份。', en: 'The application data directory keeps copies and metadata of deleted files and should be included in system backups.' },
   'docs.boundaries.item3': { zh: '如果磁盘损坏、权限被拒绝或系统工具直接改写文件，应用会尽量保留恢复副本，但无法保证物理介质本身可恢复。', en: 'If storage fails, permissions are denied, or another system tool rewrites a file, the app preserves recovery copies where possible but cannot recover the physical medium itself.' },
   'docs.boundaries.item4': { zh: '涉及敏感内容时，应配合加密磁盘、文件权限和可信备份策略使用。', en: 'For sensitive material, combine the app with encrypted storage, file permissions, and a trusted backup strategy.' },
-  'install.metaTitle': { zh: '安装说明 - Markdown Writing', en: 'Installation - Markdown Writing' },
-  'install.metaDescription': { zh: 'Markdown Writing 的 macOS Apple Silicon 安装、首次启动与故障排查说明。', en: 'Installation, first launch, and troubleshooting instructions for Markdown Writing on Apple Silicon Macs.' },
+  'install.metaTitle': { zh: '安装说明 - Prime Mark', en: 'Installation - Prime Mark' },
+  'install.metaDescription': { zh: 'Prime Mark 的 macOS Apple Silicon 安装、首次启动与故障排查说明。', en: 'Installation, first launch, and troubleshooting instructions for Prime Mark on Apple Silicon Macs.' },
   'install.heroEyebrow': { zh: 'macOS installation', en: 'macOS installation' },
-  'install.heroTitle': { zh: '安装 Markdown Writing', en: 'Install Markdown Writing' },
+  'install.heroTitle': { zh: '安装 Prime Mark', en: 'Install Prime Mark' },
   'install.heroLead': { zh: '当前版本仅面向 Apple Silicon Mac。按照以下步骤下载、安装并完成首次启动。', en: 'The current release is built only for Apple Silicon Macs. Follow these steps to download, install, and launch it for the first time.' },
   'install.nav.requirements': { zh: '系统要求', en: 'Requirements' },
   'install.nav.steps': { zh: '安装步骤', en: 'Install steps' },
@@ -245,7 +246,7 @@ const MESSAGES = {
   'install.steps.step2Title': { zh: '解压或打开 DMG', en: 'Extract or open the DMG' },
   'install.steps.step2Body': { zh: '如果下载的是 ZIP，请先解压；如果下载的是 DMG，请双击打开。', en: 'If you downloaded a ZIP, extract it first. If you downloaded a DMG, open it directly.' },
   'install.steps.step3Title': { zh: '移动到应用程序', en: 'Move to Applications' },
-  'install.steps.step3Body': { zh: '将 Markdown Writing 拖入“应用程序”文件夹，再从该位置启动。', en: 'Drag Markdown Writing into Applications and launch it from that location.' },
+  'install.steps.step3Body': { zh: '将 Prime Mark 拖入“应用程序”文件夹，再从该位置启动。', en: 'Drag Prime Mark into Applications and launch it from that location.' },
   'install.steps.step4Title': { zh: '确认首次启动', en: 'Confirm first launch' },
   'install.steps.step4Body': { zh: '如果系统阻止打开，请在“系统设置 → 隐私与安全性”中允许本次打开。', en: 'If macOS blocks the app, allow it from System Settings → Privacy & Security.' },
   'install.firstRun.title': { zh: '首次启动', en: 'First launch' },
@@ -260,10 +261,10 @@ const MESSAGES = {
   'install.troubleshooting.item3': { zh: '问题持续存在时，请在 GitHub Issues 中附上 macOS 版本、芯片型号和完整提示。', en: 'If the issue continues, include the macOS version, chip model, and full message in a GitHub Issue.' },
   'install.action.openReleases': { zh: '打开 GitHub Releases', en: 'Open GitHub Releases' },
   'install.action.openIssues': { zh: '查看 GitHub Issues', en: 'View GitHub Issues' },
-  'downloadPage.metaTitle': { zh: '下载 - Markdown Writing', en: 'Download - Markdown Writing' },
-  'downloadPage.metaDescription': { zh: '下载面向 macOS Apple Silicon 的 Markdown Writing 桌面版。', en: 'Download Markdown Writing for macOS Apple Silicon.' },
+  'downloadPage.metaTitle': { zh: '下载 - Prime Mark', en: 'Download - Prime Mark' },
+  'downloadPage.metaDescription': { zh: '下载面向 macOS Apple Silicon 的 Prime Mark 桌面版。', en: 'Download Prime Mark for macOS Apple Silicon.' },
   'downloadPage.heroEyebrow': { zh: 'macOS Apple Silicon', en: 'macOS Apple Silicon' },
-  'downloadPage.heroTitle': { zh: '下载 Markdown Writing', en: 'Download Markdown Writing' },
+  'downloadPage.heroTitle': { zh: '下载 Prime Mark', en: 'Download Prime Mark' },
   'downloadPage.heroLead': { zh: '当前版本仅支持 Apple Silicon Mac。下载前请确认芯片型号，并查看系统要求。', en: 'The current release supports Apple Silicon Macs only. Confirm your chip and review the requirements before downloading.' },
   'downloadPage.platformChip': { zh: 'M1 / M2 / M3 / M4 及后续芯片', en: 'M1 / M2 / M3 / M4 and later' },
   'downloadPage.releaseKicker': { zh: 'CURRENT RELEASE', en: 'CURRENT RELEASE' },
@@ -413,7 +414,9 @@ export function initI18n() {
   const requested = new URLSearchParams(window.location.search).get('lang');
   let saved = '';
   try {
-    saved = localStorage.getItem(STORAGE_KEY) || '';
+    saved = localStorage.getItem(STORAGE_KEY)
+      || localStorage.getItem(LEGACY_STORAGE_KEY)
+      || '';
   } catch (error) {
     saved = '';
   }

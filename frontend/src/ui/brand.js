@@ -76,7 +76,7 @@ export function brandHeroHtml(logoId = DEFAULT_LOGO_ID) {
   return `
     <div class="brand-hero">
       <img class="brand-hero-mark" src="${logo.src}" alt="">
-      <h1>Markdown Writing</h1>
+      <h1>Prime Mark</h1>
     </div>
   `;
 }

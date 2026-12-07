@@ -1,6 +1,6 @@
 {
-  "name": "Markdown Writing",
-  "short_name": "Markdown Writing",
+  "name": "Prime Mark",
+  "short_name": "Prime Mark",
   "description": "本地优先的 Markdown 桌面写作工具",
   "start_url": "./",
   "display": "standalone",

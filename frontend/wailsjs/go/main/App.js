@@ -18,6 +18,10 @@ export function ConfirmClose() {
   return window['go']['main']['App']['ConfirmClose']();
 }
 
+export function CorePing() {
+  return window['go']['main']['App']['CorePing']();
+}
+
 export function CreateDocument(arg1, arg2) {
   return window['go']['main']['App']['CreateDocument'](arg1, arg2);
 }
@@ -32,6 +36,10 @@ export function DeleteUserPlugin(arg1) {
 
 export function DeleteUserTheme(arg1) {
   return window['go']['main']['App']['DeleteUserTheme'](arg1);
+}
+
+export function DocumentOutline(arg1) {
+  return window['go']['main']['App']['DocumentOutline'](arg1);
 }
 
 export function GetAppState() {
@@ -98,6 +106,10 @@ export function OpenDocumentFile() {
   return window['go']['main']['App']['OpenDocumentFile']();
 }
 
+export function OpenRecentDocument(arg1) {
+  return window['go']['main']['App']['OpenRecentDocument'](arg1);
+}
+
 export function PurgeRecycleItem(arg1) {
   return window['go']['main']['App']['PurgeRecycleItem'](arg1);
 }
@@ -112,6 +124,10 @@ export function ReadImageAsset(arg1, arg2, arg3) {
 
 export function RememberWindowSize() {
   return window['go']['main']['App']['RememberWindowSize']();
+}
+
+export function RemoveRecentFile(arg1) {
+  return window['go']['main']['App']['RemoveRecentFile'](arg1);
 }
 
 export function RenameDocument(arg1, arg2) {
@@ -142,6 +158,10 @@ export function SaveDocumentAs(arg1) {
   return window['go']['main']['App']['SaveDocumentAs'](arg1);
 }
 
+export function SaveDocumentAsAvoidingPath(arg1, arg2) {
+  return window['go']['main']['App']['SaveDocumentAsAvoidingPath'](arg1, arg2);
+}
+
 export function SaveExportFile(arg1, arg2, arg3) {
   return window['go']['main']['App']['SaveExportFile'](arg1, arg2, arg3);
 }
@@ -158,6 +178,10 @@ export function SaveUserTheme(arg1, arg2) {
   return window['go']['main']['App']['SaveUserTheme'](arg1, arg2);
 }
 
+export function SearchDocuments(arg1, arg2) {
+  return window['go']['main']['App']['SearchDocuments'](arg1, arg2);
+}
+
 export function SelectDocumentDir() {
   return window['go']['main']['App']['SelectDocumentDir']();
 }
@@ -170,12 +194,20 @@ export function SetPendingChanges(arg1, arg2) {
   return window['go']['main']['App']['SetPendingChanges'](arg1, arg2);
 }
 
+export function SyncSearchIndex() {
+  return window['go']['main']['App']['SyncSearchIndex']();
+}
+
 export function WindowSize() {
   return window['go']['main']['App']['WindowSize']();
 }
 
 export function WriteDocument(arg1, arg2) {
   return window['go']['main']['App']['WriteDocument'](arg1, arg2);
+}
+
+export function WriteDocumentIfUnchanged(arg1, arg2, arg3) {
+  return window['go']['main']['App']['WriteDocumentIfUnchanged'](arg1, arg2, arg3);
 }
 
 export function WriteImageAsset(arg1, arg2, arg3, arg4) {

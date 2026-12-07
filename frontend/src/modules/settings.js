@@ -39,9 +39,11 @@ const SHORTCUT_DEFINITIONS = {
   strike: { label: '删除线 (Strikethrough)', default: 'Cmd+Shift+S', description: '为选中文本添加删除线' },
   inlineCode: { label: '行内代码 (Inline Code)', default: 'Cmd+E', description: '将选中文本包裹为行内代码' },
   highlight: { label: '文本高亮 (Highlight)', default: 'Cmd+Shift+H', description: '使用 Markdown 高亮标记选中文本' },
-  link: { label: '插入 / 包裹链接', default: 'Cmd+K', description: '为选中文本添加 Markdown 链接' },
+  link: { label: '插入 / 包裹链接', default: 'Cmd+Shift+K', description: '为选中文本添加 Markdown 链接' },
   codeBlock: { label: '插入代码块', default: 'Cmd+Shift+C', description: '插入 Markdown 代码块' },
-  quote: { label: '切换引用块', default: 'Cmd+Shift+Q', description: '将当前块切换为引用块' },
+  // Cmd+Shift+Q 被 macOS 注册为「注销」，引用块快捷键从来没有真正生效过；
+  // Cmd+Shift+. 又会触发 WebKit 的页面缩放，所以默认键改用 Cmd+Alt+Q。
+  quote: { label: '切换引用块', default: 'Cmd+Alt+Q', description: '将当前块切换为引用块' },
   unorderedList: { label: '无序列表', default: 'Cmd+Shift+U', description: '切换无序列表' },
   orderedList: { label: '有序列表', default: 'Cmd+Shift+O', description: '切换有序列表' },
   taskList: { label: '待办任务列表', default: 'Cmd+Shift+T', description: '切换待办任务列表' },
@@ -53,7 +55,6 @@ const SHORTCUT_DEFINITIONS = {
   h6: { label: '六级标题 (H6)', default: 'Option+Cmd+6', description: '设为六级标题' },
   paragraph: { label: '正文段落', default: 'Option+Cmd+0', description: '移除标题并恢复正文段落' },
   toggleSource: { label: '切换源码模式', default: 'Cmd+/', description: '在预览和 Markdown 源码之间切换' },
-  sourcePeek: { label: '块源码精修', default: 'F5', description: '编辑当前块的 Markdown 源码' },
   toggleSidebar: { label: '切换文件树 / 大纲', default: 'Cmd+Shift+B', description: '切换左侧文件树和大纲' },
   openSettings: { label: '打开设置', default: 'Cmd+,', description: '打开设置界面' },
   insertMdx: { label: '插入 MDX 组件', default: 'Cmd+Shift+M', description: '插入 MDX 组件模板' },
@@ -96,7 +97,7 @@ const SHORTCUT_GROUPS = [
   {
     title: '编辑器操作',
     description: '保存、源码模式和编辑历史。',
-    keys: ['save', 'toggleSource', 'sourcePeek', 'undo', 'redo'],
+    keys: ['save', 'toggleSource', 'undo', 'redo'],
   },
 ];
 
@@ -141,6 +142,8 @@ const DEFAULT_SETTINGS = {
   recovery: {
     enabled: true,
     snapshotLimit: 50,
+    versionLimit: 50,
+    recycleRetentionDays: 30,
   },
   shortcuts: { ...DEFAULT_SHORTCUTS },
   update: {
@@ -278,8 +281,15 @@ function formatShortcut(event) {
   if (event.ctrlKey) parts.push('Ctrl');
   if (event.altKey) parts.push('Alt');
   if (event.shiftKey) parts.push('Shift');
-  const key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
-  parts.push(key);
+  // 按住 Option 时 event.key 会变成 '¡'、'†' 这类特殊字符，录制快捷键必须回到物理键，
+  // 否则设置里存下来的是一串看不懂的符号，换键盘布局还会失效。
+  const code = String(event.code || '');
+  let key = event.key;
+  if (event.altKey && /^Digit[0-9]$/.test(code)) key = code.slice(5);
+  else if (event.altKey && /^Key[A-Z]$/.test(code)) key = code.slice(3);
+  else if (code === 'Space' || key === ' ') key = 'Space';
+  const normalized = String(key || '').length === 1 ? String(key).toUpperCase() : key;
+  parts.push(normalized);
   return parts.join('+');
 }
 
@@ -314,8 +324,18 @@ function matchesShortcut(event, shortcut) {
       const wantsShift = parts.includes('shift');
       const normalizedEventKey = eventKey === ' ' ? 'space' : eventKey;
       const normalizedShortcutKey = key === 'space' ? 'space' : key;
+      // macOS 按住 Option 时 event.key 会变成特殊字符（Option+1 → '¡'、Option+Cmd+T → '†'），
+      // 只比 event.key 的话所有 Option 组合键（标题、段落、插入表格）永远匹配不上。
+      // 这类情况退回到 event.code（Digit1 / KeyT）比对。
+      const codeKey = String(event.code || '').toLowerCase();
+      const physicalKey = /^digit[0-9]$/.test(codeKey)
+        ? codeKey.slice(5)
+        : /^key[a-z]$/.test(codeKey)
+          ? codeKey.slice(3)
+          : codeKey;
 
-      return normalizedEventKey === normalizedShortcutKey &&
+      return (normalizedEventKey === normalizedShortcutKey
+          || (Boolean(event.altKey) && physicalKey === normalizedShortcutKey)) &&
         Boolean(event.metaKey) === wantsMeta &&
         Boolean(event.ctrlKey) === wantsCtrl &&
         Boolean(event.altKey) === wantsAlt &&
@@ -344,7 +364,7 @@ export function createSettingsModule({
   let appliedLogoID = '';
   let applicationIconRequestID = 0;
 
-  function migrateAppearanceSettings(settings, stored) {
+  function migrateStoredSettings(settings, stored) {
     const next = mergeSettings(settings);
     const storedAppearance = stored?.appearance || {};
     if (Number(storedAppearance.contentWidth) > 100) {
@@ -355,6 +375,16 @@ export function createSettingsModule({
         storedAppearance.theme || next.appearance.theme,
         storedAppearance.themeId || next.appearance.themeId,
       ));
+    }
+    // 旧默认 Cmd+Shift+Q 在 macOS 上是系统「注销」，按下去只会弹系统对话框；
+    // 只迁移仍然是旧默认值的用户，自己改过键位的不动。
+    if (stored?.shortcuts?.quote === 'Cmd+Shift+Q') {
+      next.shortcuts.quote = DEFAULT_SETTINGS.shortcuts.quote;
+    }
+    // 旧默认 Cmd+K 在 WebKit 里是「删除到行尾」的键绑定，按下去到不了页面脚本；
+    // 同样只迁移仍然是旧默认值的用户。
+    if (stored?.shortcuts?.link === 'Cmd+K') {
+      next.shortcuts.link = DEFAULT_SETTINGS.shortcuts.link;
     }
     return next;
   }
@@ -404,7 +434,7 @@ export function createSettingsModule({
       }
     }
     await loadThemeRegistry();
-    currentSettings = migrateAppearanceSettings(stored, stored);
+    currentSettings = migrateStoredSettings(stored, stored);
     return currentSettings;
   }
 

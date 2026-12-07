@@ -33,7 +33,7 @@
         "-gcflags",
         "all=-N -l",
         "-o",
-        "build/bin/md-editor-desktop"
+        "build/bin/primemark"
       ]
     },
     {
@@ -68,7 +68,7 @@
         "-gcflags",
         "all=-N -l",
         "-o",
-        "build/bin/md-editor-desktop"
+        "build/bin/primemark"
       ]
     },
     {
@@ -103,7 +103,7 @@
         "-gcflags",
         "all=-N -l",
         "-o",
-        "build/bin/md-editor-desktop"
+        "build/bin/primemark"
       ]
     }
   ]

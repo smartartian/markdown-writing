@@ -1,20 +1,20 @@
 #!/bin/sh
 set -eu
 
-APP_NAME='Markdown Writing'
-APP_BUNDLE='Markdown Writing.app'
-VERSION='0.0.2'
-DMG_URL="https://github.com/smartartian/Markdown-writing/releases/download/v${VERSION}/Markdown%20Writing-${VERSION}-macos-arm64.dmg"
-DMG_SHA256="${MD_EDITOR_DMG_SHA256:-}"
-INSTALL_DIR="${MD_EDITOR_INSTALL_DIR:-/Applications}"
-KEEP_DMG="${MD_EDITOR_KEEP_DMG:-0}"
+APP_NAME='Prime Mark'
+APP_BUNDLE='Prime Mark.app'
+VERSION='0.0.4'
+DMG_URL="https://github.com/smartartian/Markdown-writing/releases/download/v${VERSION}/Prime%20Mark-${VERSION}-macos-arm64.dmg"
+DMG_SHA256="${PRIME_MARK_DMG_SHA256:-${MD_EDITOR_DMG_SHA256:-}}"
+INSTALL_DIR="${PRIME_MARK_INSTALL_DIR:-${MD_EDITOR_INSTALL_DIR:-/Applications}}"
+KEEP_DMG="${PRIME_MARK_KEEP_DMG:-${MD_EDITOR_KEEP_DMG:-0}}"
 
 log() {
   printf '%s\n' "$*"
 }
 
 fail() {
-  printf 'md-editor install: %s\n' "$*" >&2
+  printf 'prime mark install: %s\n' "$*" >&2
   exit 1
 }
 
@@ -51,12 +51,12 @@ require_command awk
 require_command find
 
 if [ -z "$DMG_SHA256" ]; then
-  fail "DMG checksum is not configured; set MD_EDITOR_DMG_SHA256 or update the release script"
+  fail "DMG checksum is not configured; set PRIME_MARK_DMG_SHA256 or update the release script"
 fi
 
-tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/md-editor-install.XXXXXX")"
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/primemark-install.XXXXXX")"
 mount_dir="$tmp_dir/mount"
-dmg_path="$tmp_dir/md-editor.dmg"
+dmg_path="$tmp_dir/primemark.dmg"
 mounted=0
 
 cleanup() {
@@ -109,7 +109,7 @@ fi
 log "Installing to $destination..."
 run_with_privilege cp -R "$source_app" "$INSTALL_DIR/"
 
-if [ "${MD_EDITOR_KEEP_QUARANTINE:-0}" != "1" ] && command -v xattr >/dev/null 2>&1; then
+if [ "${PRIME_MARK_KEEP_QUARANTINE:-${MD_EDITOR_KEEP_QUARANTINE:-0}}" != "1" ] && command -v xattr >/dev/null 2>&1; then
   run_with_privilege xattr -dr com.apple.quarantine "$destination" >/dev/null 2>&1 || true
 fi
 

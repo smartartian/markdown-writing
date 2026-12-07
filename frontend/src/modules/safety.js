@@ -5,6 +5,7 @@ export function createSafetyModule({
   lucideIcons,
   getCurrentMd,
   onContentRestored,
+  t = key => key,
 }) {
   let modalElement = null;
 
@@ -37,7 +38,11 @@ export function createSafetyModule({
     for (const action of actions) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = action.primary ? 'btn-primary' : 'btn-secondary';
+      button.className = action.danger
+        ? 'btn-danger'
+        : action.primary
+          ? 'btn-primary'
+          : 'btn-secondary';
       button.textContent = action.label;
       button.addEventListener('click', async () => {
         button.disabled = true;
@@ -68,6 +73,7 @@ export function createSafetyModule({
       currentDoc: state.currentDoc,
       content: getCurrentMd(),
       persistedContent: state.persistedContent,
+      externalConflictPath: state.externalConflictPath || null,
       modelVersion: state.editorSession?.document?.version || 0,
       transactionID: state.editorSession?.lastTransactionId || 0,
       savedAt: new Date().toISOString(),
@@ -135,6 +141,56 @@ export function createSafetyModule({
     });
   }
 
+  function showAlert(message, { title = t('dialog.error'), confirmLabel = t('dialog.ok') } = {}) {
+    return new Promise(resolve => {
+      createModal({
+        title,
+        description: message,
+        body: '',
+        actions: [
+          {
+            label: confirmLabel,
+            primary: true,
+            run: async () => resolve(true),
+          },
+        ],
+        onDismiss: () => resolve(false),
+      });
+    });
+  }
+
+  function confirmAction({
+    title = t('dialog.confirm'),
+    message = '',
+    confirmLabel = t('dialog.confirm'),
+    cancelLabel = t('dialog.cancel'),
+    danger = false,
+  } = {}) {
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      createModal({
+        title,
+        description: message,
+        body: '',
+        actions: [
+          { label: cancelLabel, run: async () => finish(false) },
+          {
+            label: confirmLabel,
+            primary: !danger,
+            danger,
+            run: async () => finish(true),
+          },
+        ],
+        onDismiss: () => finish(false),
+      });
+    });
+  }
+
   // 关闭应用时还有未保存的修改：让用户选择保存还是放弃（没有修改时不会走到这里）。
   function confirmUnsavedChanges(name = '') {
     const fileName = name || '未命名.md';
@@ -163,6 +219,8 @@ export function createSafetyModule({
     persistRecoverySnapshot,
     clearRecoverySnapshot,
     confirmUnsavedChanges,
+    confirmAction,
+    showAlert,
     offerCrashRecovery,
   };
 }

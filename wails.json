@@ -1,8 +1,8 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "Markdown Writing",
+  "name": "Prime Mark",
   "version": "2",
-  "outputfilename": "Markdown Writing",
+  "outputfilename": "Prime Mark",
   "frontend:install": "npm install",
   "frontend:build": "npm run build",
   "frontend:dev:watcher": "npm run dev",
@@ -13,9 +13,9 @@
   },
   "info": {
     "companyName": "Smartartian",
-    "productName": "Markdown Writing",
-    "productVersion": "0.0.3",
+    "productName": "Prime Mark",
+    "productVersion": "0.0.6",
     "copyright": "Copyright 2026 Smartartian",
-    "comments": "Local-first Markdown desktop writing tool"
+    "comments": "Local-first Markdown desktop writing tool by Smartartian"
   }
 }

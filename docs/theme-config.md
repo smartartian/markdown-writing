@@ -5,12 +5,13 @@ User themes are JSON files stored in the application theme directory.
 ## Locations
 
 ```text
-macOS: ~/Library/Application Support/md-editor-desktop/themes
-Windows: %AppData%/md-editor-desktop/themes
-Linux: ~/.config/md-editor-desktop/themes
+macOS: ~/Library/Application Support/Prime Mark/themes
+Windows: %AppData%/Prime Mark/themes
+Linux: ~/.config/Prime Mark/themes
 ```
 
-The exact path is shown on `Appearance > Theme Style`.
+The exact path is shown on `Appearance > Theme Style`. Theme files created under the
+old `md-editor-desktop` directory are moved to `Prime Mark` on first launch after the rename.
 
 ## Schema
 

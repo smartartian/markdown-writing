@@ -27,3 +27,42 @@ test('native export saves text and Word content through the provided callback', 
   ]);
   assert.equal(saved.every(item => item.encoding === 'utf8'), true);
 });
+
+test('TXT export preserves intraword underscores while stripping emphasis markers', async () => {
+  const saved = [];
+  const markdown = [
+    '# Title',
+    '',
+    'INITIAL_CONTENT_MARKER and EDIT_SAVE_MARKER',
+    '',
+    'some__var__name and snake_case_name',
+    '',
+    '文档_草稿_最终 and 中文__变量__名',
+    '',
+    '_italic_ and __bold__',
+  ].join('\n');
+  const module = createExportModule({
+    getCurrentMd: () => markdown,
+    getExportName: () => 'document.txt',
+    renderMarkdown: value => value,
+    escapeHtml: value => String(value),
+    saveExportFile: async (_name, content) => {
+      saved.push(content);
+      return '/exports/document.txt';
+    },
+  });
+
+  await module.handleExport('txt');
+
+  assert.equal(saved[0], [
+    'Title',
+    '',
+    'INITIAL_CONTENT_MARKER and EDIT_SAVE_MARKER',
+    '',
+    'some__var__name and snake_case_name',
+    '',
+    '文档_草稿_最终 and 中文__变量__名',
+    '',
+    'italic and bold',
+  ].join('\n'));
+});

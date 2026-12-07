@@ -66,3 +66,21 @@ export {
   createTransaction,
   revertTransaction,
 } from './transaction/transaction.js';
+// 列表行编辑（回车续写、Tab 缩进），纯字符串处理，供 UI 层调用。
+export {
+  LIST_INDENT_UNIT,
+  continueList,
+  exitEmptyListItem,
+  indentListLine,
+  isListRaw,
+  lineAtItemIndex,
+  lineOffsetToRawOffset,
+  mergeBlockMarkdown,
+  listItemLines,
+  outdentListLine,
+  renumberOrderedList,
+  trimTrailingEmptyListItems,
+  parseListItem,
+  plainOffsetToRawOffset,
+  splitLines as splitListLines,
+} from './lists.js';

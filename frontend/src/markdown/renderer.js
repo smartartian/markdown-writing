@@ -64,6 +64,17 @@ const highlightExtension = {
   },
 };
 
+// 组件名按 MDX 惯例首字母大写；小写的 <div>/<br> 是普通内联 HTML，不走这条
+const MDX_LINE_PATTERN = /^\s*<[A-Z][\w.]*(\s[^<>]*)?\/?>/;
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function createMarkdownRendererInstance() {
   const renderer = new Renderer();
 
@@ -115,7 +126,13 @@ export function createMarkdownRenderer({
   });
 
   function render(markdown, renderOptions = {}) {
-    const html = marked.parse(String(markdown ?? ''), renderOptions);
+    const source = String(markdown ?? '');
+    // 单行 MDX 组件（<Component />）交给 marked 当 HTML 处理会被清洗成空内容，
+    // 块在编辑器里就是一片空白，这里直接按等宽文本显示原文。
+    if (MDX_LINE_PATTERN.test(source)) {
+      return `<pre class="mdx-block"><code>${escapeHtml(source.trim())}</code></pre>`;
+    }
+    const html = marked.parse(source, renderOptions);
     return sanitize(html);
   }
 

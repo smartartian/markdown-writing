@@ -1,8 +1,13 @@
 build/bin
 node_modules
 frontend/dist
+primemark
+primemark-desktop
+# 旧版本遗留的构建产物
 md-editor-desktop
 .DS_Store
 *.log
 .playwright-cli
 .pnpm-store
+core/target
+.trae-html-share-packages

@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,6 +29,7 @@ type App struct {
 	mu        sync.RWMutex
 	docDir    string
 	allowed   map[string]struct{}
+	core      coreClient
 	closeMu   sync.Mutex
 	pending   int
 	pendingID string
@@ -48,8 +50,14 @@ type AppState struct {
 }
 
 func NewApp() *App {
-	configDir, _ := os.UserConfigDir()
-	configDir = filepath.Join(configDir, "md-editor-desktop")
+	configDir, _ := userConfigDir()
+	if configDir == "" {
+		base, _ := os.UserConfigDir()
+		configDir = filepath.Join(base, appConfigDirName)
+	}
+	if err := migrateLegacyConfigDir(configDir); err != nil {
+		println("config migration error:", err.Error())
+	}
 	os.MkdirAll(configDir, 0755)
 	db, err := NewDB(configDir)
 	if err != nil {
@@ -78,6 +86,7 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.core.stop()
 	if a.db != nil {
 		a.db.Close()
 	}
@@ -153,6 +162,15 @@ func (a *App) requireAllowedPath(path string) error {
 		return fmt.Errorf("path is outside the authorized document scope")
 	}
 	return nil
+}
+
+func sameFilePath(first, second string) bool {
+	firstCanonical, firstErr := canonicalPath(first)
+	secondCanonical, secondErr := canonicalPath(second)
+	if firstErr == nil && secondErr == nil && firstCanonical == secondCanonical {
+		return true
+	}
+	return filepath.Clean(first) == filepath.Clean(second)
 }
 
 func safeDocumentName(name string) (string, error) {
@@ -351,10 +369,35 @@ func (a *App) ReadDocument(path string) (string, error) {
 	return string(data), nil
 }
 
+var (
+	ErrExternalModification = errors.New("document changed externally since it was last read")
+	ErrSamePathSaveAs       = errors.New("cannot save a conflicted draft over the original external file")
+)
+
 // WriteDocument writes content to a file
 func (a *App) WriteDocument(path, content string) error {
 	if err := a.requireAllowedPath(path); err != nil {
 		return err
+	}
+	return atomicWriteFile(path, []byte(content), 0644)
+}
+
+// WriteDocumentIfUnchanged writes only when the disk content still matches
+// the baseline captured by the frontend. An empty baseline means the caller
+// has no safe snapshot and must use WriteDocument explicitly.
+func (a *App) WriteDocumentIfUnchanged(path, expectedContent, content string) error {
+	if err := a.requireAllowedPath(path); err != nil {
+		return err
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrExternalModification
+		}
+		return err
+	}
+	if string(current) != expectedContent {
+		return ErrExternalModification
 	}
 	return atomicWriteFile(path, []byte(content), 0644)
 }
@@ -634,7 +677,7 @@ func (a *App) DeleteDocument(path string) error {
 	if err := moveToRecycle(path, storedPath); err != nil {
 		return err
 	}
-	if _, err := a.db.AddRecycleItem(path, storedPath, filepath.Base(path)); err != nil {
+	if _, err := a.db.AddRecycleItemAndRemoveRecent(path, storedPath, filepath.Base(path)); err != nil {
 		_ = moveToRecycle(storedPath, path)
 		return err
 	}
@@ -670,8 +713,12 @@ func (a *App) RestoreRecycleItem(id int64) error {
 	if err := moveToRecycle(item.StoredPath, item.OriginalPath); err != nil {
 		return err
 	}
+	if err := a.db.RestoreRecycleItem(id, item.OriginalPath, item.Name); err != nil {
+		_ = moveToRecycle(item.OriginalPath, item.StoredPath)
+		return err
+	}
 	a.allowFile(item.OriginalPath)
-	return a.db.RemoveRecycleItem(id)
+	return nil
 }
 
 // PurgeRecycleItem permanently removes a recycled file
@@ -702,16 +749,40 @@ func (a *App) RenameDocument(oldPath, newName string) (Document, error) {
 		return Document{}, err
 	}
 	dir := filepath.Dir(oldPath)
-	ext := filepath.Ext(newName)
-	if ext == "" {
+	if filepath.Ext(newName) == "" {
 		newName += ".md"
+	}
+	if filepath.Ext(newName) != ".md" {
+		return Document{}, fmt.Errorf("only .md files can be created by renaming")
+	}
+	if strings.HasPrefix(newName, ".") {
+		return Document{}, fmt.Errorf("hidden files cannot be created by renaming")
 	}
 	newPath := filepath.Join(dir, newName)
 	if err := a.requireAllowedPath(newPath); err != nil {
 		return Document{}, err
 	}
+	if targetInfo, err := os.Lstat(newPath); err == nil {
+		sourceInfo, sourceErr := os.Stat(oldPath)
+		if sourceErr != nil {
+			return Document{}, sourceErr
+		}
+		if !os.SameFile(sourceInfo, targetInfo) || !strings.EqualFold(oldPath, newPath) {
+			return Document{}, fmt.Errorf("destination already exists")
+		}
+	} else if !os.IsNotExist(err) {
+		return Document{}, err
+	}
 	if err := os.Rename(oldPath, newPath); err != nil {
 		return Document{}, err
+	}
+	if a.db != nil {
+		if err := a.db.RenameRecentFile(oldPath, newPath, newName); err != nil {
+			if rollbackErr := os.Rename(newPath, oldPath); rollbackErr != nil {
+				return Document{}, fmt.Errorf("update recent files: %w; rollback rename: %v", err, rollbackErr)
+			}
+			return Document{}, fmt.Errorf("update recent files: %w", err)
+		}
 	}
 	a.allowFile(newPath)
 	info, err := os.Stat(newPath)
@@ -865,8 +936,18 @@ func (a *App) MenuSaveAs() {
 	runtime.EventsEmit(a.ctx, "menu:saveas")
 }
 
-// SaveDocumentAs opens a save dialog and writes content to the chosen path
+// SaveDocumentAs opens a save dialog and writes content to the chosen path.
 func (a *App) SaveDocumentAs(content string) (Document, error) {
+	return a.saveDocumentAs(content, "")
+}
+
+// SaveDocumentAsAvoidingPath is SaveDocumentAs with an explicit protected
+// path, used when a conflicted draft must not overwrite the external file.
+func (a *App) SaveDocumentAsAvoidingPath(content, avoidPath string) (Document, error) {
+	return a.saveDocumentAs(content, avoidPath)
+}
+
+func (a *App) saveDocumentAs(content, avoidPath string) (Document, error) {
 	runtime.LogPrint(a.ctx, "SaveDocumentAs: opening save dialog, content length="+fmt.Sprint(len(content)))
 	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
 		Title:           "保存 Markdown 文件",
@@ -886,6 +967,9 @@ func (a *App) SaveDocumentAs(content string) (Document, error) {
 	// 确保 .md 扩展名
 	if filepath.Ext(path) != ".md" {
 		path = path + ".md"
+	}
+	if avoidPath != "" && sameFilePath(path, avoidPath) {
+		return Document{}, ErrSamePathSaveAs
 	}
 	runtime.LogPrint(a.ctx, "SaveDocumentAs: writing to: "+path)
 	if err := atomicWriteFile(path, []byte(content), 0644); err != nil {
@@ -1034,11 +1118,10 @@ func (a *App) themesDir() (string, error) {
 	base := a.configDir
 	if base == "" {
 		var err error
-		base, err = os.UserConfigDir()
+		base, err = userConfigDir()
 		if err != nil {
 			return "", err
 		}
-		base = filepath.Join(base, "md-editor-desktop")
 	}
 	dir := filepath.Join(base, "themes")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -1132,11 +1215,10 @@ func (a *App) pluginsDir() (string, error) {
 	base := a.configDir
 	if base == "" {
 		var err error
-		base, err = os.UserConfigDir()
+		base, err = userConfigDir()
 		if err != nil {
 			return "", err
 		}
-		base = filepath.Join(base, "md-editor-desktop")
 	}
 	dir := filepath.Join(base, "plugins")
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -1240,4 +1322,43 @@ func (a *App) ListRecentFiles(limit int) ([]Document, error) {
 		return nil, fmt.Errorf("db not available")
 	}
 	return a.db.ListRecentFiles(limit)
+}
+
+// RemoveRecentFile drops a recent-file entry whose file is gone from disk.
+func (a *App) RemoveRecentFile(path string) error {
+	if a.db == nil {
+		return fmt.Errorf("db not available")
+	}
+	return a.db.RemoveRecentFile(path)
+}
+
+// OpenRecentDocument opens a file from the recent list. Besides reading it, it
+// moves the authorized document root to the file's folder, so the sidebar can
+// list that folder; reading through ReadDocument alone would leave the folder
+// outside the authorized scope and the file tree empty.
+func (a *App) OpenRecentDocument(path string) (string, error) {
+	canonical, err := canonicalPath(path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(canonical)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("expected a Markdown file")
+	}
+	// 只放行最近列表里记录过的路径，避免这个入口变成任意文件读取。
+	if a.db != nil && !a.db.IsRecentFile(path) && !a.db.IsRecentFile(canonical) {
+		return "", fmt.Errorf("file is not in the recent list")
+	}
+	dir := filepath.Dir(canonical)
+	a.setDocumentRoot(dir)
+	a.allowFile(canonical)
+	a.saveState(AppState{DocumentDir: dir})
+	data, err := os.ReadFile(canonical)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }

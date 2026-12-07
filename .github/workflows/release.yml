@@ -61,17 +61,19 @@ jobs:
         working-directory: frontend
       - name: Build macOS application
         run: "$(go env GOPATH)/bin/wails build -clean -platform darwin/arm64"
+      - name: Build Rust sidecar
+        run: ./build/build-core.sh
       - name: Package DMG and checksum
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          DMG_NAME="Markdown Writing-${VERSION}-macos-arm64.dmg"
+          DMG_NAME="Prime Mark-${VERSION}-macos-arm64.dmg"
           OUTPUT_DMG="build/bin/${DMG_NAME}" \
-          VOLUME_NAME="Markdown Writing" \
+          VOLUME_NAME="Prime Mark" \
             ./build/create-installer-dmg.sh
           shasum -a 256 "build/bin/${DMG_NAME}" > "build/bin/${DMG_NAME}.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: markdown-writing-macos
+          name: prime-mark-macos
           path: |
             build/bin/*.dmg
             build/bin/*.dmg.sha256
@@ -80,7 +82,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          DMG_NAME="Markdown Writing-${VERSION}-macos-arm64.dmg"
+          DMG_NAME="Prime Mark-${VERSION}-macos-arm64.dmg"
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" \
               "build/bin/${DMG_NAME}" \
@@ -90,7 +92,7 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" \
               "build/bin/${DMG_NAME}" \
               "build/bin/${DMG_NAME}.sha256" \
-              --title "Markdown Writing ${VERSION}" \
+              --title "Prime Mark ${VERSION}" \
               --notes-file CHANGELOG.md
           fi
 

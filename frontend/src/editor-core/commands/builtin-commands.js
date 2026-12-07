@@ -1,4 +1,11 @@
 import { createBlockId } from '../model/id.js';
+import { BLOCK_TYPES, createBlock } from '../model/types.js';
+import {
+  indentListLine,
+  isListRaw,
+  outdentListLine,
+  parseListItem,
+} from '../lists.js';
 import { createPosition, createSelection } from '../selection/model.js';
 import { inlinePositionToTextOffset } from '../selection/inline-path.js';
 import { createCommandRegistry } from './command-registry.js';
@@ -45,13 +52,35 @@ export function createBuiltinCommands() {
   const wrapSelection = marker => ({ session }) => {
     const range = selectionRange(session);
     if (!range) return null;
-    const selected = range.block.raw.slice(range.start, range.end);
+    const raw = range.block.raw;
+    const len = marker.length;
+    const selectedText = raw.slice(range.start, range.end);
+    // 选区两侧已经包着同一个标记：再按一次是取消格式，不能叠成 ==== 那样的空标记
+    if (raw.slice(Math.max(0, range.start - len), range.start) === marker
+      && raw.slice(range.end, range.end + len) === marker) {
+      const next = raw.slice(0, range.start - len) + selectedText + raw.slice(range.end + len);
+      return applyReplace(session, range.block.id, next, range.end - len, {
+        source: 'command',
+        coalesceKey: null,
+      });
+    }
+    // 选中的内容本身就带着完整标记（整段 `==文本==`）：同样当作取消
+    if (selectedText.length >= len * 2
+      && selectedText.startsWith(marker)
+      && selectedText.endsWith(marker)) {
+      const inner = selectedText.slice(len, selectedText.length - len);
+      const next = raw.slice(0, range.start) + inner + raw.slice(range.end);
+      return applyReplace(session, range.block.id, next, range.start + inner.length, {
+        source: 'command',
+        coalesceKey: null,
+      });
+    }
     // 没有选中内容时插入占位文本（沿用应用原有习惯：空标记对 ``、**** 会被 Markdown 解析成
     // 代码块 / 分割线）。光标停在占位文本之后、闭合标记之前，接着输入的内容仍落在标记里。
-    const text = selected || '文本';
+    const text = selectedText || '文本';
     const replacement = marker + text + marker;
-    const raw = range.block.raw.slice(0, range.start) + replacement + range.block.raw.slice(range.end);
-    return applyReplace(session, range.block.id, raw, range.start + marker.length + text.length, {
+    const replaced = raw.slice(0, range.start) + replacement + raw.slice(range.end);
+    return applyReplace(session, range.block.id, replaced, range.start + marker.length + text.length, {
       source: 'command',
       coalesceKey: null,
     });
@@ -104,9 +133,12 @@ export function createBuiltinCommands() {
   registry.register('toggleCodeBlock', ({ session }) => {
     const range = selectionRange(session);
     if (!range) return null;
-    const raw = /^```[\s\S]*```\s*$/.test(range.block.raw.trim())
-      ? range.block.raw.replace(/^```[^\n]*\n?/, '').replace(/\n?```\s*$/, '')
-      : `\`\`\`\n${range.block.raw}\n\`\`\``;
+    // 块 raw 通常自带结尾换行：直接拼会多出一个空行，拆围栏后也要补回结尾换行，
+    // 不然解除代码块的那一段会和下面一段粘在一起。
+    const body = range.block.raw.replace(/\n+$/, '');
+    const raw = /^```[\s\S]*```$/.test(body.trim())
+      ? `${body.replace(/^```[^\n]*\n?/, '').replace(/\n?```\s*$/, '').replace(/\n+$/, '')}\n`
+      : `\`\`\`\n${body}\n\`\`\`\n`;
     return applyReplace(session, range.block.id, raw, raw.length, { source: 'command' });
   });
 
@@ -136,18 +168,16 @@ export function createBuiltinCommands() {
     const selection = session.selection;
     const block = selection ? session.document.getBlock(selection.anchor.blockId) : null;
     if (!block) return null;
-    const snippet = '<Component />';
-    const raw = block.raw ? `${block.raw}\n\n${snippet}` : snippet;
-    return applyReplace(session, block.id, raw, raw.length, { source: 'command' });
+    return insertBlockAfter(session, block, '<Component />\n');
   });
 
   registry.register('insertTable', ({ session }) => {
     const selection = session.selection;
     const block = selection ? session.document.getBlock(selection.anchor.blockId) : null;
-    const table = '| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |';
     if (!block) return null;
-    const raw = block.raw ? `${block.raw}\n\n${table}` : table;
-    return applyReplace(session, block.id, raw, raw.length, { source: 'command' });
+    // 块 raw 与段落一致地以换行结尾，separator 才能恒定为单个 '\n'
+    const table = '| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n';
+    return insertBlockAfter(session, block, table, BLOCK_TYPES.TABLE);
   });
 
   registry.register('duplicateBlock', ({ session }) => {
@@ -156,13 +186,28 @@ export function createBuiltinCommands() {
     const block = session.document.getBlock(selection.anchor.blockId);
     if (!block) return null;
     const index = session.document.getBlockIndex(block.id);
-    const transaction = session.createTransaction({ source: 'command' }).insert(index + 1, {
+    const blocks = session.document.blocks;
+    const copy = createBlock({
       id: createBlockId('copy'),
       type: block.type,
       raw: block.raw,
       attrs: block.attrs,
       children: block.children,
     });
+    const transaction = session.createTransaction({ source: 'command' });
+    // 副本要自成一段：前后都得有空行，否则会和原块或下一段折叠进同一个段落
+    let at = index + 1;
+    if (isSeparatorBlock(blocks[at])) {
+      at += 1;
+    } else {
+      transaction.insert(at, separatorAfter(block.raw));
+      at += 1;
+    }
+    const following = blocks[at];
+    transaction.insert(at, copy);
+    if (following && !isSeparatorBlock(following)) {
+      transaction.insert(at + 1, separatorAfter(copy.raw));
+    }
     return session.apply(transaction);
   });
 
@@ -180,6 +225,57 @@ export function createBuiltinCommands() {
   registry.register('outdentList', ({ session, size = 4 }) => indentBlock(session, false, size));
 
   return registry;
+}
+
+// 表格、MDX 片段是独立的块级结构：塞进当前块的 raw 会跟上一段粘成一个块，
+// 序列化出来空行多一个、后面又缺分隔，Markdown 解析时两个结构会被并到一起去。
+function isSeparatorBlock(block) {
+  return Boolean(block) && block.type === BLOCK_TYPES.RAW && block.attrs?.separator === true;
+}
+
+function createSeparatorBlock(raw = '\n') {
+  // 解析器把段间空行拆成一个只含换行的 separator 块（段落 raw 自带结尾 '\n'），
+  // 这里必须保持一致：写成 '\n\n' 会和前一段的结尾换行叠成两个空行。
+  return createBlock({
+    id: createBlockId('blank'),
+    type: BLOCK_TYPES.RAW,
+    raw,
+    attrs: { separator: true },
+  });
+}
+
+// 段落块 raw 自带结尾换行，空行只需再补一个 '\n'；手工拼出来、没有结尾换行的块要补两个
+function separatorAfter(raw) {
+  return createSeparatorBlock(String(raw ?? '').endsWith('\n') ? '\n' : '\n\n');
+}
+
+function insertBlockAfter(session, block, raw, type = BLOCK_TYPES.PARAGRAPH) {
+  const blocks = session.document.blocks;
+  const index = session.document.getBlockIndex(block.id);
+  const inserted = createBlock({ id: createBlockId('insert'), type, raw });
+
+  const transaction = session.createTransaction({ source: 'command' });
+  let at = index + 1;
+  // 前面本来就是空行（多数块之间都是）就不再补一个，否则会插入连续两个空行
+  if (isSeparatorBlock(blocks[at])) {
+    at += 1;
+  } else {
+    transaction.insert(at, separatorAfter(block.raw));
+    at += 1;
+  }
+  // 表格 / MDX 后面紧跟正文时必须隔一个空行，不然 Markdown 里表格会吃掉下一段的结构。
+  // 注意 at 是插入位置，原 blocks[at] 才是插完之后紧跟在后面的那一块。
+  const following = blocks[at];
+  transaction.insert(at, inserted);
+  if (following && !isSeparatorBlock(following)) {
+    transaction.insert(at + 1, separatorAfter(raw));
+  }
+  const result = session.apply(transaction);
+  session.setSelection(createSelection(
+    createPosition(inserted.id, raw.length),
+    createPosition(inserted.id, raw.length),
+  ));
+  return result;
 }
 
 function toggleLinePrefix(session, pattern, prefix) {
@@ -224,10 +320,33 @@ function indentBlock(session, indent, size = 4) {
   const selection = session.selection;
   if (!selection) return null;
   const block = session.document.getBlock(selection.anchor.blockId);
-  if (!block || !/^(\s*)([-*+]|\d+[.)])\s/.test(block.raw)) return null;
-  const indentSize = Math.max(1, Number(size) || 4);
-  const raw = indent
-    ? block.raw.split('\n').map(line => line ? `${' '.repeat(indentSize)}${line}` : line).join('\n')
-    : block.raw.split('\n').map(line => line.replace(new RegExp(`^ {1,${indentSize}}`), '')).join('\n');
-  return applyReplace(session, block.id, raw, raw.length, { source: 'command' });
+  if (!block || !isListRaw(block.raw)) return null;
+
+  // 子列表缩进宽度由 indentListLine 按父项的内容列推导，这里只把设置值当兜底。
+  const unit = Math.max(1, Number(size) || 4);
+  const lines = block.raw.split('\n');
+  const caret = Math.min(
+    globalOffset({ ...selection.anchor, blockChildren: block.children }),
+    block.raw.length,
+  );
+
+  // 只处理光标所在的那一行：整块缩进会把列表整体右移，而不是把当前项变成子项。
+  let consumed = 0;
+  let lineIndex = 0;
+  while (lineIndex < lines.length - 1 && caret > consumed + lines[lineIndex].length) {
+    consumed += lines[lineIndex].length + 1;
+    lineIndex += 1;
+  }
+  if (!parseListItem(lines[lineIndex])) return null;
+
+  const outcome = indent
+    ? indentListLine(block.raw, lineIndex, unit)
+    : outdentListLine(block.raw, lineIndex, unit);
+  if (!outcome || outcome.kind === 'exit') return null;
+
+  const nextLine = outcome.raw.split('\n')[lineIndex];
+  const delta = nextLine.length - lines[lineIndex].length;
+  return applyReplace(session, block.id, outcome.raw, Math.max(0, caret + delta), {
+    source: 'command',
+  });
 }
