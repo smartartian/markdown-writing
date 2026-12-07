@@ -63,6 +63,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppCtx::new(db))
         .setup(|app| {
             // 原生菜单：文件 → 保存/另存为，转发成前端已有的 menu:* 事件。
@@ -156,6 +157,9 @@ pub fn run() {
             commands::search::search_query,
             commands::search::document_outline,
             commands::search::core_status,
+            commands::update::update_check,
+            commands::update::update_install,
+            commands::update::update_relaunch,
         ])
         .build(tauri::generate_context!())
         .expect("failed to start Prime Mark");

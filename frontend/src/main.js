@@ -127,8 +127,23 @@ const PurgeRecycleItem = pluginServiceProxy('documentStore', 'purgeRecycleItem',
 
 const APP_REPO = 'smartartian/Markdown-writing';
 
-// 检查 GitHub 最新版本
+// Tauri 版走内置 updater（读 GitHub Releases 的 latest.json，校验签名后原地升级）；
+// Wails/浏览器版仍然只比对 GitHub API 的 tag，把用户送到发布页手动下载。
 async function checkForUpdate() {
+  if (storage.name === 'tauri' && typeof storage.updateCheck === 'function') {
+    try {
+      const info = await storage.updateCheck();
+      return {
+        latest: info.latest,
+        current: info.currentVersion,
+        hasUpdate: Boolean(info.available),
+        notes: info.notes,
+        native: true,
+      };
+    } catch (error) {
+      return { error: '无法获取更新信息' };
+    }
+  }
   try {
     const resp = await fetch(`https://api.github.com/repos/${APP_REPO}/releases/latest`);
     if (resp.status === 404) {

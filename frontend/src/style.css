@@ -4426,6 +4426,21 @@ html[data-reduced-motion='true'] *::after {
   text-decoration: underline;
 }
 
+/* toast 里的按钮动作（如“下载并安装 / 立即重启”），视觉上跟链接一致 */
+.settings-toast-action {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.settings-toast-action:hover {
+  text-decoration: underline;
+}
+
 @keyframes settingsToastIn {
   from {
     opacity: 0;

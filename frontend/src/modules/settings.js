@@ -22,7 +22,7 @@ import {
   LOGO_TILE_CORNER_RATIO,
   normalizeApplicationIconContentRatio,
 } from '../ui/brand.js';
-import { hostLabel } from '../services/platform.js';
+import { hostLabel, onEvent } from '../services/platform.js';
 
 const FONT_FAMILIES = [
   { labelKey: 'font.lxgw', value: "'LXGW WenKai', 'PingFang SC', 'Songti SC', serif" },
@@ -1171,24 +1171,73 @@ export function createSettingsModule({
     let settingsQuery = '';
     let toastTimer = 0;
     let cancelShortcutCapture = null;
-    const showToast = (message, link) => {
+    // link 形态：{ url, label } 打开外链；action 形态：{ label, onClick } 走本地动作（如下载安装更新）。
+    const showToast = (message, action = null, options = {}) => {
       if (!toastHost) return;
       toastHost.innerHTML = '';
       const toast = document.createElement('div');
       toast.className = 'settings-toast';
       toast.append(document.createTextNode(message));
-      if (link) {
+      if (action && typeof action.onClick === 'function') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'settings-toast-action';
+        button.textContent = action.label;
+        button.addEventListener('click', () => {
+          clearTimeout(toastTimer);
+          toastHost.innerHTML = '';
+          action.onClick();
+        }, { once: true });
+        toast.append(button);
+      } else if (action) {
         const anchor = document.createElement('a');
-        anchor.href = link.url;
+        anchor.href = action.url;
         anchor.target = '_blank';
         anchor.rel = 'noreferrer';
-        anchor.textContent = link.label;
+        anchor.textContent = action.label;
         toast.append(anchor);
       }
       toastHost.append(toast);
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { toastHost.innerHTML = ''; }, 4000);
+      const duration = typeof options.duration === 'number' ? options.duration : 4000;
+      if (duration > 0) {
+        toastTimer = setTimeout(() => { toastHost.innerHTML = ''; }, duration);
+      }
     };
+    // Tauri 版更新：下载 → 校验签名 → 原地替换 app 包，装完提示重启。
+    async function installNativeUpdate(version) {
+      if (typeof storage.updateInstall !== 'function') return;
+      let unlisten = null;
+      try {
+        unlisten = await onEvent('update:progress', payload => {
+          const total = Number(payload?.total) || 0;
+          const downloaded = Number(payload?.downloaded) || 0;
+          const percent = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
+          showToast(t('settings.update.downloading', { percent }));
+        });
+      } catch (error) {
+        unlisten = null;
+      }
+      try {
+        showToast(t('settings.update.downloading', { percent: 0 }));
+        const installed = await storage.updateInstall();
+        if (typeof unlisten === 'function') unlisten();
+        unlisten = null;
+        if (!installed) {
+          showToast(t('settings.update.latest', { version: appVersion }));
+          return;
+        }
+        showToast(
+          t('settings.update.installed', { version: installed || version || '' }),
+          { label: t('settings.update.restart'), onClick: () => storage.updateRelaunch() },
+          { duration: 15000 },
+        );
+      } catch (error) {
+        if (typeof unlisten === 'function') unlisten();
+        showToast(t('settings.update.failed', { message: (error && (error.message || String(error))) || '' }));
+      }
+    }
+
     const infoTooltip = document.createElement('div');
     infoTooltip.id = 'settings-info-tooltip';
     infoTooltip.className = 'settings-info-tooltip';
@@ -1775,6 +1824,12 @@ export function createSettingsModule({
           showToast(result.error);
         } else if (result.noRelease) {
           showToast(t('settings.update.noRelease'));
+        } else if (result.hasUpdate && result.native && typeof storage.updateInstall === 'function') {
+          showToast(
+            t('settings.update.found', { version: result.latest }),
+            { label: t('settings.update.install'), onClick: () => installNativeUpdate(result.latest) },
+            { duration: 12000 },
+          );
         } else if (result.hasUpdate) {
           showToast(t('settings.update.found', { version: result.latest }), { url: result.url, label: t('settings.update.view') });
         } else {

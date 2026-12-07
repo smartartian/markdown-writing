@@ -88,6 +88,11 @@ export const tauriAdapter = {
   getApplicationIconContentRatio: () => invoke('app_icon_ratio_get'),
   setApplicationIcon: dataUrl => invoke('window_set_app_icon', { dataUrl }),
 
+  // ---- 软件更新 ----
+  updateCheck: () => invoke('update_check'),
+  updateInstall: () => invoke('update_install'),
+  updateRelaunch: () => invoke('update_relaunch'),
+
   // ---- 全文检索 / 结构解析 ----
   searchDocuments: (query, limit) => invoke('search_query', { query, limit }),
   syncSearchIndex: () => invoke('search_sync'),

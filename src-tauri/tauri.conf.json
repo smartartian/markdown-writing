@@ -52,6 +52,15 @@
     },
     "resources": {
       "../core/target/release/primemark-core": "primemark-core"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY4NzI2ODM2N0E5QzU0MDQKUldRRVZKeDZObWh5YUVicHJWWHFjQlptSlNKK1paZXBTR3F4aEYvUHJoMU5RQndGNFdVZkZEa20K",
+      "endpoints": [
+        "https://github.com/smartartian/markdown-writing/releases/latest/download/latest.json"
+      ]
     }
   }
 }
