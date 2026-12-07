@@ -170,3 +170,12 @@ test('wysiwyg restores pasted task lists whose bullet turndown escaped too', asy
     '> - [x] quoted',
   );
 });
+
+test('wysiwyg restores rendered formulas back to their TeX source', async () => {
+  // 回归：公式节点被 turndown 当普通富文本反推时，\int_0^1 会掉进表格或直接丢字符。
+  const inline = await htmlToMarkdown('<p>质能方程 <span class="math-inline" data-math-tex="E=mc^2"><span class="katex"><span class="katex-mathml"><math><mi>E</mi></math></span><span class="katex-html">E=mc2</span></span></span> 结束</p>');
+  assert.equal(inline, '质能方程 $E=mc^2$ 结束');
+
+  const block = await htmlToMarkdown('<p><span class="math-block" data-math-tex="\\int_0^1 x^2 dx"><span class="katex">x</span></span></p>');
+  assert.match(block, /\$\$\\int_0\^1 x\^2 dx\$\$/);
+});

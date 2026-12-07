@@ -25,6 +25,16 @@ async function getConverter() {
         filter: ['del', 'strike', 's'],
         replacement: content => `~~${content}~~`,
       });
+      // 公式是渲染层后画上去的 DOM（KaTeX 的 <span class="katex"><math>…），
+      // 一旦被 turndown 当普通富文本反推，\int_0^1 会被拆成表格或直接丢掉。
+      // 所以带 data-math-tex 的节点一律还原成原始 TeX，保证「DOM → Markdown」这条回路不篡改源码。
+      converter.addRule('math', {
+        filter: node => node.nodeType === 1 && node.hasAttribute?.('data-math-tex'),
+        replacement: (_content, node) => {
+          const tex = node.getAttribute('data-math-tex') || '';
+          return node.classList?.contains('math-block') ? `\n\n$$${tex}$$\n\n` : `$${tex}$`;
+        },
+      });
       return converter;
     });
   }

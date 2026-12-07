@@ -1,4 +1,6 @@
 import './style.css';
+// KaTeX 的排版样式与字体：只在真的出现公式时浏览器才去取字体文件
+import 'katex/dist/katex.min.css';
 
 import { version as APP_VERSION } from '../package.json';
 import {
@@ -26,6 +28,7 @@ import {
 } from './editor-core/selection/index.js';
 import { createCompositionController } from './editor-core/composition/index.js';
 import { createBuiltinCommands } from './editor-core/commands/index.js';
+import { decorateMath } from './markdown/math.js';
 import { BLOCK_TYPES } from './editor-core/model/types.js';
 import {
   continueList,
@@ -1723,6 +1726,8 @@ function renderBlockFromSource(source, block) {
     if (wasActive) collapseCodeHighlight(renderedEl);
     renderedEl.contentEditable = wasActive ? 'true' : 'false';
   }
+  // 当前正在编辑的块要保留源码原样（$x$ 就是 $x$），其它块才补画公式
+  if (!wasActive) scheduleMathDecorate();
 }
 
 function onBlockCompositionStart(e) {
@@ -2801,6 +2806,7 @@ function renderEditor() {
   if (hasDoc) {
     hookBlockEvents();
     restoreBlockSelection();
+    scheduleMathDecorate();
     const parseResult = getLastParseResult();
     const blockEditor = qs('#block-editor');
     if (blockEditor) {
@@ -3660,6 +3666,19 @@ function isReadOnlyMode() {
   return Boolean(state.viewModes?.readOnly);
 }
 
+// 公式渲染是异步的（KaTeX 按需加载），所以只在渲染结束后排一帧补画。
+// 已经画过公式的文本节点会被替换成 .katex 结构，重复调用是幂等的。
+let mathDecorateFrame = 0;
+function scheduleMathDecorate() {
+  if (mathDecorateFrame) return;
+  mathDecorateFrame = requestAnimationFrame(() => {
+    mathDecorateFrame = 0;
+    const root = qs('#block-editor');
+    if (!root) return;
+    void decorateMath(root).catch(() => {});
+  });
+}
+
 // 写作视图的运行时：套一次 dataset，并让打字机模式跟随光标。
 // 正常启动与崩溃恢复两条入口都要走到这里。
 function installViewModeRuntime() {
@@ -3908,6 +3927,7 @@ function toggleSourceMode() {
     if (blockEditor) {
       blockEditor.innerHTML = buildBlockEditorHtml(md);
       hookBlockEvents();
+      scheduleMathDecorate();
     }
     // 模板里渲染出来的块默认都是 contenteditable=false，activeBlockIndex 也刚被重置成 0，
     // 不显式激活一块的话，切回来之后点任何位置都进不了编辑态——整篇只能看不能改。
@@ -4012,6 +4032,7 @@ function createBlockElementFromModel(block) {
 }
 
 function syncIncrementalBlocks(changedBlockIds) {
+  // 末尾统一补画公式，见 scheduleMathDecorate 上面的说明
   const session = state.editorSession;
   if (!session?.document) return;
   const root = qs('#block-editor');
@@ -4055,6 +4076,7 @@ function syncIncrementalBlocks(changedBlockIds) {
   });
   hookBlockEvents();
   restoreBlockSelection();
+  scheduleMathDecorate();
   if (currentSidebarView === 'outline') generateOutline();
 }
 
@@ -4732,12 +4754,61 @@ function updateExportPluginState() {
   });
 }
 
+// 矢量 PDF：把渲染结果塞进 #print-document，用系统打印管线（存储为 PDF）。
+// 打印样式会把除 #print-document 之外的东西全部隐藏，所以不会把应用外壳带进 PDF。
+let printCleanup = null;
+
+async function printMarkdownHtml(html, fileName) {
+  if (typeof window.print !== 'function' || !document.body) return false;
+
+  printCleanup?.();
+  const host = document.createElement('div');
+  host.id = 'print-document';
+  host.className = 'print-document';
+  host.innerHTML = html;
+  document.body.appendChild(host);
+
+  const previousTitle = document.title;
+  document.title = String(fileName || previousTitle).replace(/\.pdf$/i, '');
+  document.body.classList.add('is-printing');
+
+  printCleanup = () => {
+    document.body.classList.remove('is-printing');
+    host.remove();
+    document.title = previousTitle;
+    printCleanup = null;
+  };
+
+  const finish = () => printCleanup?.();
+  window.addEventListener('afterprint', finish, { once: true });
+  // 部分平台（含 WKWebView）不发 afterprint，留个兜底把页面恢复回来。
+  window.setTimeout(finish, 120000);
+
+  // 公式是异步画的，PDF 里也得是排版好的公式，所以先等它画完再叫打印面板。
+  try { await decorateMath(host); } catch (error) { /* 公式画不出来不该拦住导出 */ }
+
+  // 等一帧确保打印样式已经落到 layout 上，再叫出系统打印面板。
+  await new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+  try {
+    window.print();
+  } catch (error) {
+    printCleanup?.();
+    showAppToast(t('main.exportFailed', { message: error?.message || error }), { error: true });
+    return false;
+  }
+
+  return true;
+}
+
 const exportModule = createExportModule({
   getCurrentMd,
   getExportName,
   renderMarkdown: markdownRenderer.render,
   escapeHtml,
   saveExportFile: SaveExportFile,
+  printHtml: printMarkdownHtml,
   alert,
 });
 const { handleExport } = exportModule;

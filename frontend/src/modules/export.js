@@ -22,6 +22,9 @@ export function createExportModule({
   renderMarkdown,
   escapeHtml,
   saveExportFile = null,
+  // 交给宿主（主窗口）走系统打印管线：这样 PDF 里的文字是矢量的，可选中可搜索。
+  // 返回 true 表示已经接管，false 表示退回 canvas 切片。
+  printHtml = null,
 }) {
   function createExportRoot() {
     const container = document.createElement('div');
@@ -108,6 +111,11 @@ export function createExportModule({
   }
 
   async function exportAsPdf() {
+    if (typeof printHtml === 'function') {
+      const printed = await printHtml(renderMarkdown(getCurrentMd()), getExportName('pdf'));
+      if (printed) return { printed: true };
+    }
+    // 兜底：宿主没有打印能力时，仍按原来的 canvas 切片出图（文字不可选）。
     const [{ jsPDF }, canvas] = await Promise.all([
       import('jspdf'),
       renderExportCanvas(),

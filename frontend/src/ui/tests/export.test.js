@@ -66,3 +66,24 @@ test('TXT export preserves intraword underscores while stripping emphasis marker
     'italic and bold',
   ].join('\n'));
 });
+
+test('PDF export prefers the host print pipeline and reports it as printed', async () => {
+  const calls = [];
+  const module = createExportModule({
+    getCurrentMd: () => '# 标题\n\n正文',
+    getExportName: extension => `文档.${extension}`,
+    renderMarkdown: markdown => `<h1>${markdown.split('\n')[0]}</h1>`,
+    escapeHtml: value => String(value),
+    saveExportFile: async () => { throw new Error('canvas path should not run'); },
+    printHtml: async (html, name) => {
+      calls.push({ html, name });
+      return true;
+    },
+  });
+
+  const result = await module.handleExport('pdf');
+  assert.deepEqual(result, { printed: true });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, '文档.pdf');
+  assert.equal(calls[0].html.includes('<h1># 标题</h1>'), true);
+});

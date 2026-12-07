@@ -8173,3 +8173,146 @@ select:focus-visible,
 #btn-view-mode.is-active {
   color: var(--primary);
 }
+
+/* ============================================================
+   打印 / 矢量 PDF
+   导出 PDF 不再切 canvas 图片，而是把渲染好的 HTML 交给系统打印管线，
+   出来的文字可选中、可搜索。屏幕上一律隐藏，只在打印时出现。
+   ============================================================ */
+
+#print-document {
+  display: none;
+}
+
+.print-document {
+  color: #1f2328;
+  font-family: 'PingFang SC', 'Songti SC', Georgia, serif;
+  font-size: 11.5pt;
+  line-height: 1.75;
+}
+
+.print-document h1 { font-size: 20pt; margin: 0 0 14pt; }
+.print-document h2 { font-size: 16pt; margin: 20pt 0 10pt; }
+.print-document h3 { font-size: 13.5pt; margin: 16pt 0 8pt; }
+.print-document h4,
+.print-document h5,
+.print-document h6 { font-size: 12pt; margin: 14pt 0 6pt; }
+.print-document p { margin: 0 0 9pt; }
+.print-document ul,
+.print-document ol { margin: 0 0 9pt; padding-left: 20pt; }
+.print-document li { margin: 0 0 3pt; }
+.print-document blockquote {
+  margin: 0 0 10pt;
+  padding: 2pt 0 2pt 12pt;
+  border-left: 2.5pt solid #c8ccd2;
+  color: #4b5058;
+}
+.print-document pre {
+  margin: 0 0 10pt;
+  padding: 8pt 10pt;
+  border: 0.5pt solid #dcdfe4;
+  border-radius: 4pt;
+  background: #f6f7f9;
+  font-family: 'SF Mono', 'Menlo', 'Consolas', monospace;
+  font-size: 9.5pt;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.print-document code {
+  font-family: 'SF Mono', 'Menlo', 'Consolas', monospace;
+  font-size: 9.8pt;
+}
+.print-document :not(pre) > code {
+  padding: 0.5pt 3pt;
+  border-radius: 3pt;
+  background: #f1f2f4;
+}
+.print-document table {
+  width: 100%;
+  margin: 0 0 10pt;
+  border-collapse: collapse;
+  font-size: 10.5pt;
+}
+.print-document th,
+.print-document td {
+  padding: 4pt 8pt;
+  border: 0.5pt solid #dcdfe4;
+}
+.print-document th { background: #f6f7f9; text-align: left; }
+.print-document img { max-width: 100%; }
+.print-document hr {
+  margin: 14pt 0;
+  border: 0;
+  border-top: 0.5pt solid #dcdfe4;
+}
+.print-document .md-code::after { content: none; }
+.print-document .katex { font-size: 1.02em; }
+
+@media print {
+  @page {
+    size: A4;
+    margin: 18mm 16mm;
+  }
+
+  /* 打印时只留正文：body 下除 #print-document 之外全部让位 */
+  body.is-printing > *:not(#print-document) {
+    display: none !important;
+  }
+
+  body.is-printing #print-document {
+    display: block;
+  }
+
+  body.is-printing {
+    background: #fff;
+  }
+
+  /* 标题不孤零零落在页脚，表格与代码块尽量整段落页 */
+  .print-document h1,
+  .print-document h2,
+  .print-document h3 {
+    break-after: avoid-page;
+  }
+
+  .print-document pre,
+  .print-document table,
+  .print-document blockquote {
+    break-inside: avoid-page;
+  }
+}
+
+/* ============================================================
+   公式（KaTeX）
+   编辑器里公式是后画的 span，块在编辑态时退回 $...$ 源码，所以这里只管展示态。
+   ============================================================ */
+
+.block-rendered .math-inline {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+}
+
+.block-rendered .math-block {
+  display: block;
+  margin: 0.35em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+.block-rendered .math-block .katex-display {
+  margin: 0;
+}
+
+/* 公式出错时不要把整段吞掉：显示原文，hover 提示哪里写错了 */
+.block-rendered .math-broken {
+  color: #b93b3b;
+  background: #fdf1f1;
+  border-bottom: 1px dashed #e0a8a8;
+}
+
+[data-theme-variant="dark"] .block-rendered .math-broken {
+  color: #f0a3a3;
+  background: rgba(160, 60, 60, 0.18);
+}
