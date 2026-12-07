@@ -52,46 +52,56 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          go-version: "1.23"
-      - name: Install Wails
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+          workspaces: |
+            src-tauri -> target
+            core -> target
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
       - run: npm ci
         working-directory: frontend
-      - name: Build macOS application
-        run: "$(go env GOPATH)/bin/wails build -clean -platform darwin/arm64"
-      - name: Build Rust sidecar
-        run: ./build/build-core.sh
-      - name: Package DMG and checksum
+      - name: Check tag matches tauri.conf.json
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          DMG_NAME="Prime Mark-${VERSION}-macos-arm64.dmg"
-          OUTPUT_DMG="build/bin/${DMG_NAME}" \
-          VOLUME_NAME="Prime Mark" \
-            ./build/create-installer-dmg.sh
-          shasum -a 256 "build/bin/${DMG_NAME}" > "build/bin/${DMG_NAME}.sha256"
+          CONFIG_VERSION="$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")"
+          if [ "$VERSION" != "$CONFIG_VERSION" ]; then
+            echo "tag v$VERSION 与 src-tauri/tauri.conf.json 的 $CONFIG_VERSION 不一致" >&2
+            echo "latest.json 的下载地址按 tag 生成，版本对不上会让旧客户端拉错包。" >&2
+            exit 1
+          fi
+      - name: Build app, DMG and updater artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./build/release-macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: prime-mark-macos
           path: |
             build/bin/*.dmg
             build/bin/*.dmg.sha256
+            build/bin/*.app.tar.gz
+            build/bin/*.app.tar.gz.sig
+            build/bin/latest.json
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           DMG_NAME="Prime Mark-${VERSION}-macos-arm64.dmg"
+          ASSETS=(
+            "build/bin/${DMG_NAME}"
+            "build/bin/${DMG_NAME}.sha256"
+            "build/bin/Prime Mark.app.tar.gz"
+            "build/bin/Prime Mark.app.tar.gz.sig"
+            "build/bin/latest.json"
+          )
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" \
-              "build/bin/${DMG_NAME}" \
-              "build/bin/${DMG_NAME}.sha256" \
-              --clobber
+            gh release upload "${GITHUB_REF_NAME}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" \
-              "build/bin/${DMG_NAME}" \
-              "build/bin/${DMG_NAME}.sha256" \
+            gh release create "${GITHUB_REF_NAME}" "${ASSETS[@]}" \
               --title "Prime Mark ${VERSION}" \
               --notes-file CHANGELOG.md
           fi

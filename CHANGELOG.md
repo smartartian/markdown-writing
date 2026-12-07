@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.0 - 2026-12-07
+
+Desktop shell migration release: the Wails v2 + Go host is replaced by Tauri v2 + Rust. The editor kernel and the frontend are unchanged; the data directory, SQLite schema (`schema_migrations` 1–4), and the tantivy search index are read in place, so an upgrade keeps settings, recent files, themes, plugins, the recovery snapshot, and the recycle bin.
+
+### Changed
+
+- Shell: Tauri v2 with the same window geometry, overlay title bar, and minimum size; window size is restored on launch.
+- Native menu: Prime Mark / File (Save ⌘S, Save As… ⇧⌘S, Close Window) / Edit / Window, routed to the existing `menu:save` and `menu:saveas` handlers.
+- API: every Go method is replaced by a `<domain>_<action>` Tauri command with named camelCase parameters. The error strings remain the contract (`canceled`, `document changed externally`, `destination already exists`, …).
+- Search core: the Rust sidecar now runs as a long-lived process with a 20 s timeout and automatic restart, instead of being spawned per call.
+- Updates: the in-app updater downloads and verifies a minisign-signed bundle from GitHub Releases and replaces the app in place, instead of only comparing tags and pointing at the release page.
+- Runtime Dock icon: the brand logo is applied through an Objective-C bridge (`NSApplication.setApplicationIconImage:`), pre-inset to 824/1024 on macOS 26+ so it matches the packaged icon.
+- Release: `build/release-macos.sh` builds the sidecar, the app, the DMG with the existing Finder layout, and the updater artifacts plus `latest.json`; the release workflow publishes all of them.
+
+### Fixed
+
+- Local images referenced from a document did not render in the Tauri shell: the asset resolver was gated on the Wails runtime and now goes through the storage adapter.
+- Path normalization: Rust's `canonicalize` rejects paths that do not exist yet, which broke create and save-as; the shell now resolves the parent directory and appends the last segment, matching the Go behaviour.
+
 ## 0.0.6 - 2026-12-07
 
 Editor reliability release. Every editable operation in the visual editor was regression-tested on a real install, and the structural and formatting commands now actually work on macOS.

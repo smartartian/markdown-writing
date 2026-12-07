@@ -1,8 +1,8 @@
 # Prime Mark
 
-A local-first Markdown desktop writing tool for macOS Apple Silicon, built with Wails, Go, SQLite, and a vanilla JavaScript frontend. No account and no sync service: your documents stay as plain `.md` files in the folder you choose.
+A local-first Markdown desktop writing tool for macOS Apple Silicon, built with Tauri v2, Rust, SQLite, and a vanilla JavaScript frontend. No account and no sync service: your documents stay as plain `.md` files in the folder you choose.
 
-**Current release: `0.0.6`** · [Download](https://github.com/smartartian/markdown-writing/releases/latest) · [Changelog](CHANGELOG.md)
+**Current release: `0.1.0`** · [Download](https://github.com/smartartian/markdown-writing/releases/latest) · [Changelog](CHANGELOG.md)
 
 ## Features
 
@@ -89,14 +89,17 @@ The kernel must not import the app layer (`ui/`, `modules/`, `services/`, `main.
 ## Project structure
 
 ```text
-main.go, app.go        Wails shell: window options, native menu, and the file APIs exposed to JavaScript
-db.go                  SQLite: app state, settings, recent files, recycle-bin index, recovery snapshot
-build/                 Wails build assets, application icon, and the DMG layout script
+src-tauri/             Tauri shell: window options, native menu, and the file APIs exposed to JavaScript
+  src/commands/        one module per API domain (app, document, search, update, …)
+  src/core.rs          long-lived sidecar client for the Rust search/parse core
+  native/icon.m        Objective-C bridge for the runtime Dock icon
+core/                  Rust sidecar (primemark-core): markdown parse, image, tantivy index
+build/                 application icon, DMG layout script, and the release script
 frontend/
   src/editor-core/     editor kernel, see Editor architecture above
   src/ui/              editor surface: WYSIWYG, source peek, find/replace, outline, paste, splitter, brand
   src/modules/         editor wiring, file tree, settings, export, safety
-  src/services/        storage adapters (Wails or browser) selected by document-store
+  src/services/        storage adapters (Tauri, Wails, or browser) selected by document-store
   src/themes/          theme registry, built-in palettes, validation and migration
   src/markdown/        renderer, sanitizer, and asset resolution
   src/i18n/            language resolution, translations, runtime switching
@@ -110,7 +113,7 @@ docs/                  theme configuration, plugin packages, manual GUI QA check
 ## Requirements
 
 - **Packaged app:** macOS on Apple Silicon (M1 and later). Intel Mac, Windows, and Linux packages are not published, and macOS builds are unsigned, so the first launch may require confirmation in System Settings → Privacy & Security.
-- **Building from source:** Go 1.23+, Node.js 22+, and the Wails CLI v2.12.0.
+- **Building from source:** Rust stable, the Tauri CLI v2, and Node.js 22+. The legacy Go sources still build with Go 1.23+ and the Wails CLI v2.12.0, but they are no longer the shipping shell.
 
 ## Development
 
@@ -122,18 +125,20 @@ npm install
 ```
 
 ```sh
-wails dev
+cargo tauri dev
 ```
 
 Run checks:
 
 ```sh
-go test ./...
-go vet ./...
 cd frontend && npm test
 cd frontend && npm run build
 cd ../website && npm run check && npm test
+cargo test --manifest-path core/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+The Go sources are still exercised by `go test ./...` and `go vet ./...` until the legacy shell is removed.
 
 `npm test` covers the editor-core layering gate, the editor-core suites, and the `src/ui` integration suites. Two extra frontend scripts are available:
 
@@ -146,17 +151,21 @@ npm run bench:editor   # benchmark the editor core
 ## Build
 
 ```sh
-wails build -clean -platform darwin/arm64
+export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/primemark.key)"
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+./build/release-macos.sh
 ```
 
-The application is produced at `build/bin/Prime Mark.app`. `build/create-installer-dmg.sh` packages a DMG; the release workflow drives it through `OUTPUT_DMG` and `VOLUME_NAME`.
+The script builds the sidecar, compiles the Tauri app, packages `Prime Mark-<version>-macos-arm64.dmg` with the Finder layout from `build/create-installer-dmg.sh`, and emits the updater artifacts (`.app.tar.gz`, `.sig`) plus `latest.json` into `build/bin/`. Signing stays adhoc; there is no Apple Developer ID.
 
 ## Release
 
 Pushing a `v*` tag triggers `.github/workflows/release.yml`:
 
 1. `verify` runs the same checks as CI on Ubuntu.
-2. `package-macos` builds the arm64 application, packages `Prime Mark-<version>-macos-arm64.dmg` with a `.sha256` next to it, and publishes a GitHub Release using `CHANGELOG.md` as the release notes.
+2. `package-macos` checks that the tag matches `src-tauri/tauri.conf.json`, runs `build/release-macos.sh`, and publishes a GitHub Release with the DMG, its `.sha256`, the updater artifacts, and `latest.json`; the release notes come from `CHANGELOG.md`.
+
+Two repository secrets are required: `TAURI_SIGNING_PRIVATE_KEY` (the minisign private key) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty string when the key has no password). The in-app updater reads `releases/latest/download/latest.json`, verifies the `.sig`, and replaces the app bundle in place.
 
 ## Data locations
 
