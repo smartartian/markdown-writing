@@ -3,6 +3,7 @@ mod config;
 mod core;
 mod db;
 mod fsutil;
+mod pdftext;
 mod state;
 mod workspace;
 
@@ -161,6 +162,8 @@ pub fn run() {
             commands::update::update_check,
             commands::update::update_install,
             commands::window::window_print,
+            commands::pdf::pdf_pick_path,
+            commands::pdf::pdf_export_path,
             commands::history::history_save,
             commands::history::history_list,
             commands::history::history_read,

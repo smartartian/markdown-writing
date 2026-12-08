@@ -25,6 +25,9 @@ serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# PDF 文本层修复：解析/重写 ToUnicode CMap
+lopdf = "0.34"
+unicode-normalization = "0.1"
 
 [profile.release]
 codegen-units = 1

@@ -86,6 +86,10 @@ export const tauriAdapter = {
   openDocumentWindow: path => invoke('window_open_document', { path }),
   // macOS 上 JS 的 window.print() 是空操作，必须走 wry 的 NSPrintOperation。
   printWebview: () => invoke('window_print'),
+  // PDF 导出走应用自己这条：先选路径，再让 WKWebView 直接落盘并在 Rust 侧
+  // 重写 ToUnicode（修掉「复制出来是康熙部首」），不再经过系统打印面板。
+  pickPdfPath: defaultName => invoke('pdf_pick_path', { defaultName }),
+  exportPdfTo: path => invoke('pdf_export_path', { path }),
 
   // ---- 文档历史快照 ----
   saveHistorySnapshot: (docKey, content, savedAt) =>

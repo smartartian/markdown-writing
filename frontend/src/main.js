@@ -5729,13 +5729,12 @@ function updateExportPluginState() {
   });
 }
 
-// 矢量 PDF：把渲染结果塞进 #print-document，用系统打印管线（存储为 PDF）。
+// 矢量 PDF：把渲染结果塞进 #print-document，再交给宿主的打印链路。
 // 打印样式会把除 #print-document 之外的东西全部隐藏，所以不会把应用外壳带进 PDF。
 let printCleanup = null;
 
-async function printMarkdownHtml(html, fileName) {
-  if (typeof window.print !== 'function' || !document.body) return false;
-
+/** 挂上打印视图并等公式、图表画完；返回收尾函数。 */
+async function mountPrintDocument(html, fileName) {
   printCleanup?.();
   const host = document.createElement('div');
   host.id = 'print-document';
@@ -5756,19 +5755,52 @@ async function printMarkdownHtml(html, fileName) {
     printCleanup = null;
   };
 
+  // 公式是异步画的，PDF 里也得是排版好的公式，所以先等它画完。
+  try { await decorateMath(host); } catch (error) { /* 公式画不出来不该拦住导出 */ }
+  try { await decorateMermaid(host); } catch (error) { /* 图画不出来就留着源码 */ }
+
+  // 等一帧确保打印样式已经落到 layout 上。
+  await new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+  return () => printCleanup?.();
+}
+
+async function printMarkdownHtml(html, fileName) {
+  if (typeof window.print !== 'function' || !document.body) return false;
+
+  // 首选：宿主自己生成 PDF 并修 ToUnicode。顺序是先问路径再挂打印视图，
+  // 否则保存对话框弹着的时候应用界面已经被打印样式藏起来，看着像卡死。
+  if (typeof storage.pickPdfPath === 'function' && typeof storage.exportPdfTo === 'function') {
+    let target = '';
+    try {
+      target = await storage.pickPdfPath(String(fileName || document.title));
+    } catch (error) {
+      showAppToast(t('main.exportFailed', { message: error?.message || error }), { error: true });
+      return false;
+    }
+    if (!target) return 'canceled';
+
+    let cleanup = () => {};
+    try {
+      cleanup = await mountPrintDocument(html, fileName);
+      await storage.exportPdfTo(target);
+      return target;
+    } catch (error) {
+      showAppToast(t('main.exportFailed', { message: error?.message || error }), { error: true });
+      return false;
+    } finally {
+      cleanup();
+    }
+  }
+
+  const cleanup = await mountPrintDocument(html, fileName);
   const finish = () => printCleanup?.();
   window.addEventListener('afterprint', finish, { once: true });
   // 部分平台（含 WKWebView）不发 afterprint，留个兜底把页面恢复回来。
   window.setTimeout(finish, 120000);
+  void cleanup;
 
-  // 公式是异步画的，PDF 里也得是排版好的公式，所以先等它画完再叫打印面板。
-  try { await decorateMath(host); } catch (error) { /* 公式画不出来不该拦住导出 */ }
-  try { await decorateMermaid(host); } catch (error) { /* 图画不出来就留着源码 */ }
-
-  // 等一帧确保打印样式已经落到 layout 上，再叫出系统打印面板。
-  await new Promise(resolve => {
-    requestAnimationFrame(() => requestAnimationFrame(resolve));
-  });
   try {
     // 桌面端必须走宿主：WKWebView 里 window.print() 直接返回，不会弹任何面板。
     if (typeof storage.printWebview === 'function') {

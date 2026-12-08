@@ -31,12 +31,14 @@ const FONT_FAMILIES = [
   { labelKey: 'font.mono', value: "'SF Mono', 'Menlo', 'Consolas', monospace" },
 ];
 
-// 打印专用字体：和编辑器字体分开管。从 PDF 里复制文字时，字符能否正确还原取决于
-// 字体自己的 ToUnicode 映射——苹方的部分字形与康熙部首共用，导出后复制会变成「⼀」
-// 这类部首字；宋体的映射是干净的，所以默认走宋体。
+// 打印专用字体：和编辑器字体分开管。导出 PDF 后应用会自己修文本层（把康熙部首和
+// 部首补充区换回正字，见 src-tauri/src/pdftext.rs），但字体本身也会影响 WebKit 写
+// 出来的字符映射：苹方走 CID 字体，文本层最干净（2629 常用字 + 214 部首正字实测零
+// 误差）；宋体/黑体走简单 TrueType 子集，系统偶有标错（如「口」被标成「又」），
+// 所以默认苹方。
 const PRINT_FONT_FAMILIES = [
-  { labelKey: 'font.printSongti', value: "'Songti SC', 'STSong', 'Noto Serif CJK SC', serif" },
   { labelKey: 'font.printPingfang', value: "'PingFang SC', 'Hiragino Sans GB', sans-serif" },
+  { labelKey: 'font.printSongti', value: "'Songti SC', 'STSong', 'Noto Serif CJK SC', serif" },
   { labelKey: 'font.printHeiti', value: "'Heiti SC', 'STHeiti', 'Hiragino Sans GB', sans-serif" },
   { labelKey: 'font.printSerifLatin', value: "'Georgia', 'Songti SC', serif" },
 ];

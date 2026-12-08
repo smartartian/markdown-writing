@@ -180,6 +180,10 @@ ${body}
   async function exportAsPdf() {
     if (typeof printHtml === 'function') {
       const printed = await printHtml(renderMarkdown(getCurrentMd()), getExportName('pdf'));
+      // 'canceled'：用户在保存对话框里取消了，别再掉到下面的 canvas 兜底。
+      if (printed === 'canceled') return { canceled: true };
+      // 宿主自产 PDF 时给的是落盘路径，直接用真实文件名做提示。
+      if (typeof printed === 'string') return { path: printed };
       if (printed) return { printed: true };
     }
     // 兜底：宿主没有打印能力时，仍按原来的 canvas 切片出图（文字不可选）。

@@ -3,6 +3,7 @@ pub mod document;
 pub mod history;
 pub mod icon;
 pub mod image;
+pub mod pdf;
 pub mod plugin;
 pub mod recent;
 pub mod search;
