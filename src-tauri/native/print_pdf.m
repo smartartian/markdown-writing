@@ -15,6 +15,16 @@
 
 typedef void (*pm_pdf_done_cb)(int success);
 
+// A4 与页边距固定写死。打印面板关掉之后用户已无法再调纸型，若沿用
+// sharedPrintInfo 就会随本机默认值漂（美国机器上是 Letter），同一份文档
+// 在不同机器上导出尺寸不一样。数值与前端 style.css 里 @page 的意图一致：
+// 上下 18mm、左右 16mm。
+static const CGFloat PM_MM_TO_PT = 72.0 / 25.4;
+static const CGFloat PM_A4_WIDTH = 595.276;
+static const CGFloat PM_A4_HEIGHT = 841.890;
+static const CGFloat PM_MARGIN_X_PT = 16.0 * PM_MM_TO_PT;
+static const CGFloat PM_MARGIN_Y_PT = 18.0 * PM_MM_TO_PT;
+
 static pm_pdf_done_cb g_pm_done_cb = NULL;
 
 @interface PMPrintDelegate : NSObject
@@ -56,6 +66,16 @@ int pm_print_webview_to_pdf(void *wkwebview, const char *utf8_path, pm_pdf_done_
 
     NSPrintInfo *info = [[[NSPrintInfo sharedPrintInfo] copy] autorelease];
     [info setJobDisposition:NSPrintSaveJob];
+    // 纸型与页边距在这里定死，不再继承本机默认值。
+    [info setPaperSize:NSMakeSize(PM_A4_WIDTH, PM_A4_HEIGHT)];
+    [info setOrientation:NSPaperOrientationPortrait];
+    [info setLeftMargin:PM_MARGIN_X_PT];
+    [info setRightMargin:PM_MARGIN_X_PT];
+    [info setTopMargin:PM_MARGIN_Y_PT];
+    [info setBottomMargin:PM_MARGIN_Y_PT];
+    // 正文左上对齐，别让 AppKit 把内容居中留出奇怪的空白。
+    [info setHorizontallyCentered:NO];
+    [info setVerticallyCentered:NO];
     // 落盘路径走打印属性字典：NSPrintInfo 没有 setJobSavingURL，
     // 只有 NSPrintJobSavingURL 这个属性键。
     [[info dictionary] setObject:[NSURL fileURLWithPath:path]
