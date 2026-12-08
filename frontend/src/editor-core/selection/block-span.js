@@ -30,7 +30,9 @@ function comparePoints(left, right) {
  *
  * 规则对着原生手感：
  * - 本块还没选完，先把本块剩下的部分选完；
- * - 本块选完了（块尾向下 / 块首向上），跳到相邻的非空块；
+ * - 本块选完了（块尾向下 / 块首向上），一步把相邻的非空块整个选进来；
+ *   落在「块首」或「块尾」这种边界点上只会画出一条空高亮，复制出来还是空串，
+ *   块编辑器里每个块是一个整体，一次按键选一块才对得上；
  * - 空块和分隔块没有可选文本，直接跨过去；
  * - 这一步会越过 anchor（即越过选区另一端）时，落在 anchor 上把它收拢，
  *   这样反向选择往回缩不会把选区方向翻过来。
@@ -49,7 +51,7 @@ export function nextHeadStep({ lengths, head, anchor, direction }) {
     } else {
       for (let at = start.index + 1; at < sizes.length; at += 1) {
         if (sizes[at] > 0) {
-          next = { index: at, offset: 0 };
+          next = { index: at, offset: sizes[at] };
           break;
         }
       }
@@ -59,7 +61,7 @@ export function nextHeadStep({ lengths, head, anchor, direction }) {
   } else {
     for (let at = start.index - 1; at >= 0; at -= 1) {
       if (sizes[at] > 0) {
-        next = { index: at, offset: sizes[at] };
+        next = { index: at, offset: 0 };
         break;
       }
     }

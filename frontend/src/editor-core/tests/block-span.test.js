@@ -14,24 +14,24 @@ test('block-span: 本块还没选完时先选到块尾', () => {
   assert.deepEqual(step, { index: 0, offset: 10 });
 });
 
-test('block-span: 块尾向下跳到下一个非空块首，跨过空块', () => {
+test('block-span: 块尾向下一步选中整个下一块，跨过空块', () => {
   const step = nextHeadStep({
     lengths: LENGTHS,
     head: { index: 0, offset: 10 },
     anchor: { index: 0, offset: 0 },
     direction: 1,
   });
-  assert.deepEqual(step, { index: 2, offset: 0 });
+  assert.deepEqual(step, { index: 2, offset: 12 });
 });
 
-test('block-span: 块首向上跳到上一个非空块尾', () => {
+test('block-span: 块首向上一 步选中整个上一块，跨过空块', () => {
   const step = nextHeadStep({
     lengths: LENGTHS,
     head: { index: 2, offset: 0 },
     anchor: { index: 2, offset: 4 },
     direction: -1,
   });
-  assert.deepEqual(step, { index: 0, offset: 10 });
+  assert.deepEqual(step, { index: 0, offset: 0 });
 });
 
 test('block-span: 到头了返回 null', () => {
@@ -52,21 +52,31 @@ test('block-span: 到头了返回 null', () => {
 });
 
 test('block-span: 往回缩不会越过 anchor，落在 anchor 上收拢', () => {
+  // 还在下一块内部，先退到本块块首，没越过 anchor
   const step = nextHeadStep({
+    lengths: [10, 12],
+    head: { index: 1, offset: 5 },
+    anchor: { index: 0, offset: 6 },
+    direction: -1,
+  });
+  assert.deepEqual(step, { index: 1, offset: 0 });
+
+  // 已经退到块首，再往上一整块会跨过 anchor，收拢到 anchor 上
+  const collapse = nextHeadStep({
     lengths: [10, 12],
     head: { index: 1, offset: 0 },
     anchor: { index: 0, offset: 6 },
     direction: -1,
   });
-  assert.deepEqual(step, { index: 0, offset: 10 });
+  assert.deepEqual(collapse, { index: 0, offset: 6 });
 
-  const collapse = nextHeadStep({
+  const within = nextHeadStep({
     lengths: [10, 12],
     head: { index: 0, offset: 10 },
     anchor: { index: 0, offset: 6 },
     direction: -1,
   });
-  assert.deepEqual(collapse, { index: 0, offset: 6 });
+  assert.deepEqual(within, { index: 0, offset: 6 });
 });
 
 test('block-span: 反向选区往回收时不翻方向', () => {
@@ -92,7 +102,7 @@ test('block-span: offset 越界按块长夹紧', () => {
     anchor: { index: 0, offset: 0 },
     direction: 1,
   });
-  assert.deepEqual(step, { index: 2, offset: 0 });
+  assert.deepEqual(step, { index: 2, offset: 12 });
 });
 
 test('block-span: 插入点起的第一次扩选不会被收回', () => {
@@ -110,7 +120,7 @@ test('block-span: 插入点起的第一次扩选不会被收回', () => {
     anchor: { index: 0, offset: 10 },
     direction: 1,
   });
-  assert.deepEqual(atEnd, { index: 2, offset: 0 });
+  assert.deepEqual(atEnd, { index: 2, offset: 12 });
 
   const back = nextHeadStep({
     lengths: LENGTHS,
@@ -118,5 +128,5 @@ test('block-span: 插入点起的第一次扩选不会被收回', () => {
     anchor: { index: 2, offset: 0 },
     direction: -1,
   });
-  assert.deepEqual(back, { index: 0, offset: 10 });
+  assert.deepEqual(back, { index: 0, offset: 0 });
 });

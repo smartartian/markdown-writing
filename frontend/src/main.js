@@ -36,6 +36,7 @@ import {
   shouldSkipOver,
 } from './editor-core/input/auto-pair.js';
 import { createBuiltinCommands } from './editor-core/commands/index.js';
+import { parsePastedBlocks, shouldPasteAsBlocks } from './editor-core/commands/index.js';
 import { decorateMath } from './markdown/math.js';
 import { decorateMermaid } from './markdown/mermaid.js';
 import { filterCommands } from './ui/command-palette/filter.js';
@@ -807,6 +808,18 @@ document.addEventListener('cut', event => {
   void deleteAcrossBlocks();
 }, true);
 
+// 选区跨块时粘贴：块自己的 beforeinput 收不到（跨块扩选期间当前块退出了可编辑），
+// 原生粘贴只能落进一个可编辑根，整段文字会被塞回一块、`##` 变字面量。这里在文档层接管。
+document.addEventListener('paste', event => {
+  if (event.defaultPrevented || !event.clipboardData) return;
+  if (state.sourceMode || isReadOnlyMode()) return;
+  if (!selectionBlockSpan()) return;
+  const text = event.clipboardData.getData('text/plain');
+  if (text == null) return;
+  event.preventDefault();
+  void pasteOverBlockSpan(text);
+}, true);
+
 /** 代码块和表格切一半就不是合法 Markdown 了，边界落在里面时整块丢。 */
 function isAtomicBlock(element) {
   return element?.dataset.blockType === 'code' || element?.dataset.blockType === 'table';
@@ -953,6 +966,101 @@ async function deleteAcrossBlocks() {
         const domSelection = window.getSelection();
         domSelection.removeAllRanges();
         domSelection.addRange(range);
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * 跨块选区上粘贴。
+ *
+ * 选区跨了好几块时，块自己的 beforeinput 收不到（跨块扩选期间当前块已退出可编辑），
+ * 原生粘贴又只能落进一个可编辑根，结果是整段文字被塞回某一块、`##` 这些标记变字面量。
+ * 这里按选区合成「首块前缀 + 粘贴文本 + 尾块后缀」，整篇重新解析成块，一个事务落地。
+ */
+async function pasteOverBlockSpan(text) {
+  const span = selectionBlockSpan();
+  if (!span) return false;
+  const session = state.editorSession;
+  if (!session?.document) return false;
+  const { range, blocks, from, to, startBlock, endBlock } = span;
+  const startId = startBlock.dataset.blockId;
+  const endId = endBlock.dataset.blockId;
+  const startRendered = startBlock.querySelector('.block-rendered');
+  const endRendered = endBlock.querySelector('.block-rendered');
+  if (!startId || !endId || !startRendered || !endRendered) return false;
+  const index = session.document.getBlockIndex(startId);
+  if (index < 0) return false;
+
+  const prefix = isAtomicBlock(startBlock)
+    ? ''
+    : await blockFragmentMarkdown(startRendered, 'start', {
+      node: range.startContainer,
+      offset: range.startOffset,
+    });
+  const suffix = isAtomicBlock(endBlock)
+    ? ''
+    : await blockFragmentMarkdown(endRendered, {
+      node: range.endContainer,
+      offset: range.endOffset,
+    }, 'end');
+  const merged = `${prefix}${text}${suffix}`;
+
+  const parsed = shouldPasteAsBlocks(BLOCK_TYPES.PARAGRAPH, text)
+    ? parsePastedBlocks(merged)
+    : null;
+
+  const transaction = session.createTransaction({ source: 'paste' });
+  for (let position = from + 1; position <= to; position += 1) {
+    const id = blocks[position].dataset.blockId;
+    if (id) transaction.remove(id);
+  }
+  const target = parsed
+    ? [...parsed].reverse().find(block => !block.attrs?.separator) || parsed[parsed.length - 1]
+    : null;
+  if (parsed) {
+    transaction.remove(startId);
+    parsed.forEach((block, position) => transaction.insert(index + position, block));
+  } else {
+    transaction.replace(startId, merged);
+  }
+  const caretId = target?.id || startId;
+  const caretOffset = target ? target.raw.replace(/\r?\n$/, '').length : merged.length;
+  state.selection = createSelection(
+    createPosition(caretId, caretOffset),
+    createPosition(caretId, caretOffset),
+  );
+  transaction.setSelection(state.selection);
+
+  endBlockRangeSelect();
+  const result = session.apply(transaction);
+  state.currentContent = serializeDocument(result.document);
+  const visibleBlocks = result.document.blocks.filter(item => !item.attrs?.separator);
+  state.selectionIndex = visibleBlocks.findIndex(item => item.id === caretId);
+  session.selection = state.selection;
+  syncIncrementalBlocks(result.changedBlockIds);
+  updateWordCount();
+  updateTitleDirty();
+  scheduleAutoSave();
+  const editor = qs('#block-editor');
+  if (editor) {
+    editor.dataset.editorRevision = String(result.document.version);
+    editor.dataset.lastTransaction = 'paste';
+  }
+  const element = qs(`#block-editor [data-block-id="${caretId}"]`);
+  const position = element ? Number(element.dataset.blockIndex) : -1;
+  if (Number.isInteger(position) && position >= 0) {
+    activateBlock(position);
+    if (target) {
+      const rendered = element.querySelector('.block-rendered');
+      if (rendered) {
+        const caret = document.createRange();
+        caret.selectNodeContents(rendered);
+        caret.collapse(false);
+        const domSelection = window.getSelection();
+        domSelection.removeAllRanges();
+        domSelection.addRange(caret);
       }
     }
   }
@@ -1159,10 +1267,34 @@ function onRenderedBlockBlur(event) {
   if (block) void syncRenderedBlock(block);
 }
 
-function onRenderedBlockPaste() {
+/**
+ * 可视区粘贴：多行 Markdown 要在落地前拦下来。
+ *
+ * 不拦的话 WebKit 会把它当富文本塞进当前可编辑根——粘进标题块时每一行都被
+ * 复制成 `<h1>`，回写就成了 `# 甲段。`；粘进段落块时 `##`、`- ` 又都变字面量。
+ * 这里先按块重新解析，解析不出来（单行、代码块里）再让浏览器自己插。
+ */
+function onRenderedBlockPaste(event) {
+  if (event.defaultPrevented) return;
+  const block = event.target?.closest?.('.block');
+  const blockId = block?.dataset.blockId;
+  const modelBlock = blockId ? state.editorSession?.document?.getBlock(blockId) : null;
+  const text = event.clipboardData?.getData('text/plain');
+  if (!isReadOnlyMode()
+    && modelBlock
+    && shouldPasteAsBlocks(modelBlock.type, text)) {
+    const selection = domSelectionToModel(qs('#block-editor'));
+    if (selection && selection.anchor.blockId === blockId && selection.head.blockId === blockId) {
+      const start = Math.min(selection.anchor.offset, selection.head.offset);
+      const end = Math.max(selection.anchor.offset, selection.head.offset);
+      const merged = modelBlock.raw.slice(0, start) + text + modelBlock.raw.slice(end);
+      event.preventDefault();
+      if (pasteMarkdownAsBlocks(blockId, merged)) return;
+    }
+  }
   requestAnimationFrame(() => {
-    const block = document.activeElement?.closest?.('.block');
-    if (block) void syncRenderedBlock(block);
+    const current = document.activeElement?.closest?.('.block');
+    if (current) void syncRenderedBlock(current);
   });
 }
 
@@ -1984,6 +2116,55 @@ function applyModelBlockUpdate(blockId, raw, caretOffset, {
   return result;
 }
 
+/**
+ * 多行粘贴：把合并后的整块文本重新解析成多个块。
+ *
+ * 返回 false 表示没落地（解析不出多块、目标块找不到等），调用方退回逐字插入。
+ * 解析出的是完整块列表，含空行分隔块，序列化回来与原文一致。
+ */
+function pasteMarkdownAsBlocks(blockId, merged) {
+  const session = state.editorSession;
+  const documentModel = session?.document;
+  if (!documentModel) return false;
+  const index = documentModel.getBlockIndex(blockId);
+  if (index < 0) return false;
+  const parsed = parsePastedBlocks(merged);
+  if (!parsed) return false;
+
+  const transaction = session.createTransaction({ source: 'paste' });
+  transaction.remove(blockId);
+  parsed.forEach((block, position) => transaction.insert(index + position, block));
+  const last = [...parsed].reverse().find(block => !block.attrs?.separator) || parsed[parsed.length - 1];
+  const caret = last.raw.replace(/\r?\n$/, '').length;
+  state.selection = createSelection(
+    createPosition(last.id, caret),
+    createPosition(last.id, caret),
+  );
+  transaction.setSelection(state.selection);
+
+  const result = session.apply(transaction);
+  state.currentContent = serializeDocument(result.document);
+  const visibleBlocks = result.document.blocks.filter(item => !item.attrs?.separator);
+  state.selectionIndex = visibleBlocks.findIndex(item => item.id === last.id);
+  syncIncrementalBlocks(result.changedBlockIds);
+  updateWordCount();
+  scheduleAutoSave();
+  const editor = qs('#block-editor');
+  if (editor) {
+    editor.dataset.editorRevision = String(result.document.version);
+    editor.dataset.lastTransaction = 'paste';
+  }
+  // 光标落到粘贴进来的最后一块末尾，用户接着往下写就行。
+  requestAnimationFrame(() => {
+    const container = qs('#block-editor');
+    if (!container) return;
+    const position = [...container.querySelectorAll('.block')]
+      .findIndex(element => element.dataset.blockId === last.id);
+    if (position >= 0) activateBlock(position);
+  });
+  return true;
+}
+
 function deleteCodePointBackward(text, offset) {
   if (offset <= 0) return 0;
   const previous = text.charCodeAt(offset - 1);
@@ -2071,6 +2252,14 @@ function onBlockBeforeInput(e) {
     // 复制整行时末尾几乎总带一个换行，在列表里会凭空多出一项编号。
     if (isListRaw(raw)) text = text.replace(/(?:\r?\n)+$/, '');
     const nextRaw = raw.slice(0, start) + text + raw.slice(end);
+    // 多行粘贴要按块重新解析：全塞进一个块的话，## 、- 这些标记都会变成字面量，
+    // 整篇看着就是一大段，导出 PDF / HTML 也跟着退化。代码块里换行是内容本身，不拆。
+    const targetBlock = state.editorSession?.document?.getBlock?.(blockId);
+    if (shouldPasteAsBlocks(targetBlock?.type, text)
+      && pasteMarkdownAsBlocks(blockId, nextRaw)) {
+      state.suppressNextInput = true;
+      return;
+    }
     applyModelBlockUpdate(blockId, nextRaw, start + text.length, {
       source: 'paste',
       coalesceKey: null,

@@ -24,6 +24,8 @@ export {
   CommandRegistry,
   createBuiltinCommands,
   createCommandRegistry,
+  parsePastedBlocks,
+  shouldPasteAsBlocks,
 } from './commands/index.js';
 export {
   ParserWorkerClient,
