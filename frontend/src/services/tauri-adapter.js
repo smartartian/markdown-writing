@@ -84,6 +84,8 @@ export const tauriAdapter = {
   setPendingChanges: (count, summary) => invoke('window_set_pending_changes', { count, summary }),
   confirmClose: () => invoke('window_confirm_close'),
   openDocumentWindow: path => invoke('window_open_document', { path }),
+  // macOS 上 JS 的 window.print() 是空操作，必须走 wry 的 NSPrintOperation。
+  printWebview: () => invoke('window_print'),
 
   // ---- 文档历史快照 ----
   saveHistorySnapshot: (docKey, content, savedAt) =>

@@ -8249,6 +8249,35 @@ select:focus-visible,
 .print-document .md-code::after { content: none; }
 .print-document .katex { font-size: 1.02em; }
 
+/* 打印时只留正文。
+   注意：这段不能放进 @media print —— 宿主走的是 WKWebView 的 NSPrintOperation，
+   它按当前 view 的内容出图，不会重新按 print 媒体排版，写进媒体查询等于没写。
+   同时要把 html/body 的 100vh + overflow:hidden 解开，否则正文被裁成一页。 */
+html.is-printing,
+html.is-printing body {
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow: visible !important;
+  background: #fff !important;
+}
+
+html.is-printing body > *:not(#print-document) {
+  display: none !important;
+}
+
+html.is-printing #print-document {
+  display: block !important;
+  position: static !important;
+  width: auto !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: #fff !important;
+}
+
 @media print {
   @page {
     size: A4;

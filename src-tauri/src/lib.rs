@@ -160,6 +160,7 @@ pub fn run() {
             commands::search::core_status,
             commands::update::update_check,
             commands::update::update_install,
+            commands::window::window_print,
             commands::history::history_save,
             commands::history::history_list,
             commands::history::history_read,

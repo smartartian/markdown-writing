@@ -5221,9 +5221,11 @@ async function printMarkdownHtml(html, fileName) {
 
   const previousTitle = document.title;
   document.title = String(fileName || previousTitle).replace(/\.pdf$/i, '');
+  document.documentElement.classList.add('is-printing');
   document.body.classList.add('is-printing');
 
   printCleanup = () => {
+    document.documentElement.classList.remove('is-printing');
     document.body.classList.remove('is-printing');
     host.remove();
     document.title = previousTitle;
@@ -5243,7 +5245,21 @@ async function printMarkdownHtml(html, fileName) {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   });
   try {
-    window.print();
+    // 桌面端必须走宿主：WKWebView 里 window.print() 直接返回，不会弹任何面板。
+    if (typeof storage.printWebview === 'function') {
+      // 宿主用的是非阻塞模态：invoke 立刻返回，打印面板还开着。
+      // 所以不能马上收临时节点，否则面板里印的是已经恢复的界面。等窗口重新拿到
+      // 焦点（面板关掉）再收，另留超时兜底。
+      await storage.printWebview();
+      const cleanupOnFocus = () => {
+        window.removeEventListener('focus', cleanupOnFocus);
+        printCleanup?.();
+      };
+      window.addEventListener('focus', cleanupOnFocus);
+      window.setTimeout(cleanupOnFocus, 120000);
+    } else {
+      window.print();
+    }
   } catch (error) {
     printCleanup?.();
     showAppToast(t('main.exportFailed', { message: error?.message || error }), { error: true });

@@ -148,13 +148,37 @@ function collectTextNodes(root, sink) {
   return sink;
 }
 
+// 整段就是一个 $$...$$ 的块公式：marked 会把多行公式拆成好几个文本节点
+// （反斜杠转义处会断开），单独按文本节点扫是永远配不成对的，所以在元素这一层先兜住。
+const BLOCK_FORMULA = /^\$\$([\s\S]+?)\$\$$/;
+
+async function renderBlockFormulaParagraphs(root) {
+  const doc = root.ownerDocument;
+  let rendered = 0;
+  for (const element of [...root.querySelectorAll('p')]) {
+    if (shouldSkip(element)) continue;
+    if (element.querySelector('.katex, [data-math-tex]')) continue;
+    const text = (element.textContent || '').trim();
+    const match = text.match(BLOCK_FORMULA);
+    if (!match || !match[1].trim()) continue;
+
+    const holder = doc.createElement('span');
+    holder.className = 'math-block';
+    holder.dataset.mathTex = match[1].trim();
+    holder.innerHTML = await renderMathToString(holder.dataset.mathTex, { displayMode: true });
+    element.replaceChildren(holder);
+    rendered += 1;
+  }
+  return rendered;
+}
+
 // 就地替换 DOM 里的公式。第二次调用不会重复渲染（已经生成 .katex 的节点被跳过）。
 export async function decorateMath(root) {
   if (!root || typeof root.ownerDocument?.createTreeWalker !== 'function') return 0;
-  const nodes = collectTextNodes(root, []);
-  if (!nodes.length) return 0;
+  let rendered = await renderBlockFormulaParagraphs(root);
 
-  let rendered = 0;
+  const nodes = collectTextNodes(root, []);
+  if (!nodes.length) return rendered;
   for (const node of nodes) {
     const parts = splitMathText(node.nodeValue || '');
     if (!parts.some(part => part.type === 'math')) continue;

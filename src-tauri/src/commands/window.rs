@@ -167,6 +167,16 @@ pub fn window_open_document(app: tauri::AppHandle, path: String) -> Result<Strin
     Ok(label)
 }
 
+/// 调起系统打印面板（存储为 PDF 走的就是这条路）。
+///
+/// 前端 `window.print()` 在 macOS 的 WKWebView 里是空操作：调用立刻返回、什么都不弹，
+/// 于是「导出成功」只剩一句提示，磁盘上什么都没有。真正的入口在 wry 这一侧，
+/// 由 Tauri 的 `WebviewWindow::print()` 转成 NSPrintOperation。
+#[tauri::command]
+pub fn window_print(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.print().map_err(|error| error.to_string())
+}
+
 fn next_document_label(app: &tauri::AppHandle) -> String {
     let used: Vec<u32> = app
         .webview_windows()
