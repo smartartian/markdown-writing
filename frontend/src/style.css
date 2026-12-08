@@ -1560,6 +1560,110 @@ select,
   white-space: pre;
 }
 
+/* Mermaid 图：画出来后替掉源码块，居中、限宽，暗色主题下也留在纸面上 */
+.editor-paper .mermaid-figure {
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--border-subtle, #e2e2e6);
+  border-radius: 8px;
+  background: var(--surface-raised, #fff);
+  overflow-x: auto;
+  text-align: center;
+}
+
+.editor-paper .mermaid-figure svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.editor-paper pre.md-code.is-error {
+  border-color: #e0603c;
+}
+
+/* 结构化预览：JSON / YAML 块画成可折叠的树 */
+.editor-paper .structured-view {
+  margin: 14px 0;
+  border: 1px solid var(--border-subtle, #e2e2e6);
+  border-radius: 8px;
+  background: var(--surface-raised, #fff);
+  overflow: hidden;
+}
+
+.editor-paper .structured-head {
+  padding: 6px 12px;
+  font-size: 11px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--fg-placeholder, #8a8d94);
+  border-bottom: 1px solid var(--border-subtle, #eeeef2);
+  background: var(--surface-sunken, #fafafc);
+}
+
+.editor-paper .structured-tree,
+.editor-paper .structured-children {
+  list-style: none;
+  margin: 0;
+  padding: 6px 12px;
+  font-family: 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.editor-paper .structured-children {
+  padding: 0 0 0 14px;
+  border-left: 1px dashed var(--border-subtle, #e6e6eb);
+  margin-left: 4px;
+}
+
+.editor-paper .structured-row {
+  display: block;
+}
+
+.editor-paper .structured-key {
+  color: var(--fg, #2c2e33);
+}
+
+.editor-paper .structured-key::after {
+  content: ': ';
+  color: var(--fg-placeholder, #8a8d94);
+}
+
+.editor-paper .structured-value {
+  color: var(--fg-muted, #4d5057);
+  word-break: break-all;
+}
+
+.editor-paper .structured-value.is-number { color: #2f7dd1; }
+.editor-paper .structured-value.is-boolean { color: #b06c1f; }
+.editor-paper .structured-value.is-null { color: #8a8d94; font-style: italic; }
+.editor-paper .structured-value.is-string::before { content: '"'; }
+.editor-paper .structured-value.is-string::after { content: '"'; }
+
+.editor-paper .structured-meta {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--fg-placeholder, #8a8d94);
+}
+
+.editor-paper .structured-branch > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.editor-paper .structured-branch > summary::-webkit-details-marker { display: none; }
+
+.editor-paper .structured-branch > summary::before {
+  content: '▸';
+  display: inline-block;
+  width: 12px;
+  color: var(--fg-placeholder, #8a8d94);
+  transition: transform .12s ease;
+}
+
+.editor-paper .structured-branch[open] > summary::before {
+  transform: rotate(90deg);
+}
+
 .tok-com { color: var(--tok-com); font-style: italic; }
 .tok-str { color: var(--tok-str); }
 .tok-num { color: var(--tok-num); }
@@ -8186,7 +8290,9 @@ select:focus-visible,
 
 .print-document {
   color: #1f2328;
-  font-family: 'PingFang SC', 'Songti SC', Georgia, serif;
+  /* 打印字体单独可配，只决定观感。从 PDF 复制出康熙部首异体字是 WebKit 打印链路
+     反查字形造成的，换字体不解决（实测两种字体各 20 个部首字，数量一致）。 */
+  font-family: var(--print-font-family, 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif);
   font-size: 11.5pt;
   line-height: 1.75;
 }

@@ -31,6 +31,16 @@ const FONT_FAMILIES = [
   { labelKey: 'font.mono', value: "'SF Mono', 'Menlo', 'Consolas', monospace" },
 ];
 
+// 打印专用字体：和编辑器字体分开管。从 PDF 里复制文字时，字符能否正确还原取决于
+// 字体自己的 ToUnicode 映射——苹方的部分字形与康熙部首共用，导出后复制会变成「⼀」
+// 这类部首字；宋体的映射是干净的，所以默认走宋体。
+const PRINT_FONT_FAMILIES = [
+  { labelKey: 'font.printSongti', value: "'Songti SC', 'STSong', 'Noto Serif CJK SC', serif" },
+  { labelKey: 'font.printPingfang', value: "'PingFang SC', 'Hiragino Sans GB', sans-serif" },
+  { labelKey: 'font.printHeiti', value: "'Heiti SC', 'STHeiti', 'Hiragino Sans GB', sans-serif" },
+  { labelKey: 'font.printSerifLatin', value: "'Georgia', 'Songti SC', serif" },
+];
+
 const SHORTCUT_DEFINITIONS = {
   save: { label: '保存文档', default: 'Cmd+S', description: '保存当前 Markdown 文件' },
   find: { label: '文档内查找', default: 'Cmd+F', description: '在当前文档中查找文本' },
@@ -118,6 +128,7 @@ const DEFAULT_SETTINGS = {
     theme: 'system',
     uiFont: FONT_FAMILIES[1].value,
     editorFont: FONT_FAMILIES[0].value,
+    printFont: PRINT_FONT_FAMILIES[0].value,
     codeFont: FONT_FAMILIES[3].value,
     fontSize: 18,
     lineHeight: 1.8,
@@ -631,6 +642,7 @@ export function createSettingsModule({
     html.dataset.reducedMotion = String(Boolean(appearance.reducedMotion));
     html.style.colorScheme = resolvedTheme === 'dark' ? 'dark' : 'light';
     html.style.setProperty('--editor-font-family', appearance.editorFont);
+    html.style.setProperty('--print-font-family', appearance.printFont || PRINT_FONT_FAMILIES[0].value);
     html.style.setProperty('--ui-font-family', appearance.uiFont);
     html.style.setProperty('--code-font-family', appearance.codeFont);
     html.style.setProperty('--editor-font-size', `${appearance.fontSize}px`);
@@ -680,8 +692,8 @@ export function createSettingsModule({
     return `setting-${path.replace(/\./g, '-')}`;
   }
 
-  function fontSelect(path, value) {
-    const options = FONT_FAMILIES.map(font => ({
+  function fontSelect(path, value, families = FONT_FAMILIES) {
+    const options = families.map(font => ({
       value: font.value,
       label: t(font.labelKey),
     }));
@@ -1042,6 +1054,12 @@ export function createSettingsModule({
           description: t('settings.typography.editorFontDesc'),
           control: fontSelect('appearance.editorFont', settings.appearance.editorFont),
           search: 'font editor code',
+        })}
+        ${settingRow({
+          label: t('settings.typography.printFont'),
+          description: t('settings.typography.printFontDesc'),
+          control: fontSelect('appearance.printFont', settings.appearance.printFont || PRINT_FONT_FAMILIES[0].value, PRINT_FONT_FAMILIES),
+          search: 'print pdf font 打印 导出',
         })}
         ${settingRow({
           label: t('settings.typography.fontSize'),

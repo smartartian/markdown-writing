@@ -85,3 +85,21 @@ export {
   plainOffsetToRawOffset,
   splitLines as splitListLines,
 } from './lists.js';
+
+// 括号自动配对（纯判定，DOM 落地在 main.js）。
+export {
+  AUTO_CLOSERS,
+  AUTO_PAIRS,
+  insideEmptyPair,
+  isSelfPaired,
+  pairFor,
+  shouldDeletePair,
+  shouldPair,
+  shouldSkipOver,
+} from './input/auto-pair.js';
+
+export {
+  detectStructured,
+  flattenStructured,
+  parseYaml,
+} from './preview/structured.js';

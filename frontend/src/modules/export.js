@@ -25,6 +25,8 @@ export function createExportModule({
   // 交给宿主（主窗口）走系统打印管线：这样 PDF 里的文字是矢量的，可选中可搜索。
   // 返回 true 表示已经接管，false 表示退回 canvas 切片。
   printHtml = null,
+  // 单文件 HTML 导出：宿主把正文渲染成「带公式、带图」的 HTML 片段给回来。
+  prepareExportHtml = null,
 }) {
   function createExportRoot() {
     const container = document.createElement('div');
@@ -84,6 +86,71 @@ export function createExportModule({
     }
     downloadBlob(new Blob([content], { type: mime }), filename);
     return { saved: true, browser: true };
+  }
+
+  // 单文件 HTML：样式内联、不含外部依赖，双击就能在浏览器里看，也能直接发人。
+  const HTML_EXPORT_STYLE = `
+    :root { color-scheme: light; }
+    body { margin: 0; padding: 48px 24px; background: #f7f7f9; }
+    main { max-width: 760px; margin: 0 auto; padding: 56px 64px; background: #fff;
+      border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.06);
+      font-family: 'Songti SC','PingFang SC',Georgia,serif; font-size: 16px;
+      line-height: 1.9; color: #2c2e33; }
+    h1,h2,h3,h4,h5,h6 { line-height: 1.4; margin: 1.6em 0 .6em; font-weight: 600; }
+    h1 { font-size: 26px; } h2 { font-size: 22px; } h3 { font-size: 18px; }
+    p { margin: .9em 0; }
+    a { color: #3d6dd8; }
+    img { max-width: 100%; height: auto; }
+    pre { background: #f5f5f8; border: 1px solid #e6e6eb; border-radius: 6px;
+      padding: 12px 14px; overflow-x: auto; font-size: 13px; line-height: 1.6; }
+    code { font-family: 'SF Mono',Menlo,Consolas,monospace; font-size: .92em; }
+    :not(pre) > code { background: #f0f0f4; border-radius: 4px; padding: 1px 5px; }
+    .tok-com { color: #8a8577; font-style: italic; }
+    .tok-str { color: #a34a22; }
+    .tok-num { color: #8f5a00; }
+    .tok-kw { color: #6b3fa0; }
+    .tok-fn { color: #1f6feb; }
+    .tok-type { color: #0d7a6f; }
+    .tok-lit { color: #a4501a; }
+    .tok-key { color: #1f6feb; }
+    .tok-tag { color: #b03a2e; }
+    .tok-attr { color: #8f5a00; }
+    .tok-op { color: #7c7f86; }
+    blockquote { margin: 1em 0; padding: .2em 0 .2em 16px; border-left: 3px solid #cdd6ea; color: #4d5057; }
+    table { border-collapse: collapse; width: 100%; margin: 1.2em 0; font-size: 14px; }
+    th,td { border: 1px solid #e6e6eb; padding: 8px 12px; text-align: left; }
+    th { background: #fafafc; }
+    hr { border: none; border-top: 1px solid #e6e6eb; margin: 2em 0; }
+    .mermaid-figure { margin: 14px 0; padding: 12px; border: 1px solid #e6e6eb;
+      border-radius: 8px; overflow-x: auto; text-align: center; }
+    .mermaid-figure svg { max-width: 100%; height: auto; }
+    mark { background: #fff2a8; }
+    .math-block { display: block; margin: .8em 0; text-align: center; }
+    math { font-size: 1.05em; }
+    @media print { body { background: #fff; padding: 0; }
+      main { box-shadow: none; border-radius: 0; padding: 0; max-width: none; } }
+  `;
+
+  async function exportAsHtml() {
+    const name = getExportName('html');
+    const body = typeof prepareExportHtml === 'function'
+      ? await prepareExportHtml(getCurrentMd())
+      : renderMarkdown(getCurrentMd());
+    const docHtml = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(name)}</title>
+<style>${HTML_EXPORT_STYLE}</style>
+</head>
+<body>
+<main>
+${body}
+</main>
+</body>
+</html>`;
+    return saveContent(docHtml, name, 'utf8', 'text/html;charset=utf-8');
   }
 
   async function exportAsTxt() {
@@ -167,6 +234,7 @@ export function createExportModule({
       case 'png': return exportAsPng();
       case 'pdf': return exportAsPdf();
       case 'docx': return exportAsWordDocument();
+      case 'html': return exportAsHtml();
       default: throw new Error(`Unsupported export format: ${format}`);
     }
   }

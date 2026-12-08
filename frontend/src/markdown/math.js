@@ -95,14 +95,15 @@ function loadKatex() {
   return katexPromise;
 }
 
-export async function renderMathToString(tex, { displayMode = false, throwOnError = false } = {}) {
+export async function renderMathToString(tex, { displayMode = false, throwOnError = false, output = 'html' } = {}) {
   const katex = await loadKatex();
   try {
     return katex.renderToString(tex, {
       displayMode,
       throwOnError,
       strict: 'ignore',
-      output: 'html',
+      // 单文件 HTML 导出没有 KaTeX 字体，改用 MathML：浏览器原生能排
+      output,
     });
   } catch (error) {
     return `<span class="math-broken" title="${String(error?.message || error).replace(/"/g, '&quot;')}">${tex}</span>`;
@@ -152,7 +153,7 @@ function collectTextNodes(root, sink) {
 // （反斜杠转义处会断开），单独按文本节点扫是永远配不成对的，所以在元素这一层先兜住。
 const BLOCK_FORMULA = /^\$\$([\s\S]+?)\$\$$/;
 
-async function renderBlockFormulaParagraphs(root) {
+async function renderBlockFormulaParagraphs(root, { output = 'html' } = {}) {
   const doc = root.ownerDocument;
   let rendered = 0;
   for (const element of [...root.querySelectorAll('p')]) {
@@ -165,7 +166,7 @@ async function renderBlockFormulaParagraphs(root) {
     const holder = doc.createElement('span');
     holder.className = 'math-block';
     holder.dataset.mathTex = match[1].trim();
-    holder.innerHTML = await renderMathToString(holder.dataset.mathTex, { displayMode: true });
+    holder.innerHTML = await renderMathToString(holder.dataset.mathTex, { displayMode: true, output });
     element.replaceChildren(holder);
     rendered += 1;
   }
@@ -173,9 +174,9 @@ async function renderBlockFormulaParagraphs(root) {
 }
 
 // 就地替换 DOM 里的公式。第二次调用不会重复渲染（已经生成 .katex 的节点被跳过）。
-export async function decorateMath(root) {
+export async function decorateMath(root, { output = 'html' } = {}) {
   if (!root || typeof root.ownerDocument?.createTreeWalker !== 'function') return 0;
-  let rendered = await renderBlockFormulaParagraphs(root);
+  let rendered = await renderBlockFormulaParagraphs(root, { output });
 
   const nodes = collectTextNodes(root, []);
   if (!nodes.length) return rendered;
@@ -198,7 +199,8 @@ export async function decorateMath(root) {
       const holder = node.ownerDocument.createElement('span');
       holder.className = displayMode ? 'math-block' : 'math-inline';
       holder.dataset.mathTex = part.tex;
-      holder.innerHTML = await renderMathToString(part.tex, { displayMode });
+      holder.innerHTML = await renderMathToString(part.tex, {
+        output, displayMode });
       fragment.appendChild(holder);
       rendered += 1;
     }

@@ -83,7 +83,10 @@ function createMarkdownRendererInstance({ highlight = true } = {}) {
   // 否则光标会落进 <span> 中间、输入被着色片段切断（见 plainCode 调用方）。
   renderer.code = function renderCode({ text, lang }) {
     const code = String(text ?? '');
-    const language = normalizeLanguage(lang);
+    // mermaid 不是高亮语言，normalizeLanguage 会把它当作未知语言丢掉，
+    // 但阅读态要靠 data-lang 认出图表块，所以单独留一手。
+    const rawLang = String(lang ?? '').trim().toLowerCase().split(/[\s:,{]/)[0];
+    const language = normalizeLanguage(lang) || (rawLang === 'mermaid' ? 'mermaid' : '');
     const languageAttr = language ? ` class="language-${escapeAttribute(language)}"` : '';
     const dataLang = language ? ` data-lang="${escapeAttribute(language)}"` : '';
     const highlighted = highlight ? highlightToHtml(code, language) : '';

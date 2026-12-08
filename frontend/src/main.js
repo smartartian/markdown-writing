@@ -28,9 +28,18 @@ import {
   textOffsetToInlinePosition,
 } from './editor-core/selection/index.js';
 import { createCompositionController } from './editor-core/composition/index.js';
+import {
+  AUTO_CLOSERS,
+  pairFor,
+  shouldDeletePair,
+  shouldPair,
+  shouldSkipOver,
+} from './editor-core/input/auto-pair.js';
 import { createBuiltinCommands } from './editor-core/commands/index.js';
 import { decorateMath } from './markdown/math.js';
+import { decorateMermaid } from './markdown/mermaid.js';
 import { filterCommands } from './ui/command-palette/filter.js';
+import { detectStructured } from './editor-core/preview/structured.js';
 import { BLOCK_TYPES } from './editor-core/model/types.js';
 import {
   continueList,
@@ -539,6 +548,8 @@ function hookBlockEvents() {
       rendered.addEventListener('blur', onRenderedBlockBlur);
       rendered.removeEventListener('compositionend', onRenderedCompositionEnd);
       rendered.addEventListener('compositionend', onRenderedCompositionEnd);
+      rendered.removeEventListener('beforeinput', onRenderedBlockBeforeInput);
+      rendered.addEventListener('beforeinput', onRenderedBlockBeforeInput);
     }
   });
 
@@ -562,6 +573,48 @@ function hookBlockEvents() {
 function blockOfNode(node) {
   const el = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node;
   return el?.closest?.('.block') || null;
+}
+
+/** 选中一个块的整段渲染文本（Cmd+A 的第一档）。 */
+function selectRenderedText(rendered) {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  range.selectNodeContents(rendered);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/** 当前选区是不是刚好盖住了这一块的整段文本。 */
+function selectionCoversBlock(rendered) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return false;
+  const range = selection.getRangeAt(0);
+  if (!rendered.contains(range.startContainer) || !rendered.contains(range.endContainer)) return false;
+  const start = getEditableTextOffset(rendered, range.startContainer, range.startOffset);
+  const end = getEditableTextOffset(rendered, range.endContainer, range.endOffset);
+  return start === 0 && end >= getRenderedTextLength(rendered);
+}
+
+/** 选中整篇：借跨块扩选那套「临时摘掉 contenteditable」的办法绕过编辑根。 */
+function selectWholeDocument() {
+  const container = qs('#block-editor');
+  const blocks = [...(container?.querySelectorAll('.block') || [])];
+  if (!blocks.length) return false;
+  const first = blocks[0].querySelector('.block-rendered');
+  const last = blocks[blocks.length - 1].querySelector('.block-rendered');
+  if (!first || !last) return false;
+  const total = getRenderedTextLength(last);
+  const anchorDom = renderedPointAt(first, 0);
+  const headDom = renderedPointAt(last, total);
+  if (!anchorDom || !headDom) return false;
+  suspendEditingForRange();
+  if (blockRangeSession) {
+    blockRangeSession.anchorModel = { index: 0, offset: 0 };
+    blockRangeSession.headModel = { index: blocks.length - 1, offset: total };
+  }
+  window.getSelection().setBaseAndExtent(anchorDom.node, anchorDom.offset, headDom.node, headDom.offset);
+  return true;
 }
 
 /** 选区跨了几块：返回块区间和原始 DOM range，单块/无选区返回 null。 */
@@ -1096,7 +1149,9 @@ function onRenderedBlockInput(event) {
 
 function onRenderedCompositionEnd(event) {
   const block = event.target.closest('.block');
-  if (block) void syncRenderedBlock(block);
+  if (!block) return;
+  pairAfterComposition(block.querySelector('.block-rendered'));
+  void syncRenderedBlock(block);
 }
 
 function onRenderedBlockBlur(event) {
@@ -1116,6 +1171,138 @@ function onRenderedBlockDrop() {
     const block = document.activeElement?.closest?.('.block');
     if (block) void syncRenderedBlock(block);
   });
+}
+
+/* ============================================================
+   括号自动配对
+   每个块是独立 contenteditable，浏览器不会替我们补另一半。判定在
+   editor-core/input/auto-pair.js，这里只负责 DOM 落地，改完派发 input
+   事件，交给已有的 syncRenderedBlock 回写模型。
+   ============================================================ */
+
+function autoPairEnabled() {
+  return getSetting('editor.autoPair', true) !== false;
+}
+
+/** 光标左右各一个字符（附所在节点与偏移），配对判定都用它。 */
+function charAfterCaret(rendered) {
+  // 用 Range 直接取光标右侧第一个字符：块里被拆成多个文本节点时，
+  // 按「文本偏移 + 节点反查」容易对不上，Range 不会。
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || !selection.isCollapsed) return '';
+  const range = selection.getRangeAt(0);
+  if (!rendered.contains(range.startContainer)) return '';
+  const probe = document.createRange();
+  probe.setStart(range.startContainer, range.startOffset);
+  probe.setEnd(rendered, rendered.childNodes.length);
+  return probe.toString().charAt(0);
+}
+
+function charBeforeCaret(rendered) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || !selection.isCollapsed) return '';
+  const range = selection.getRangeAt(0);
+  if (!rendered.contains(range.startContainer)) return '';
+  const probe = document.createRange();
+  probe.setStart(rendered, 0);
+  probe.setEnd(range.startContainer, range.startOffset);
+  const text = probe.toString();
+  return text.charAt(text.length - 1);
+}
+
+function placeCaret(node, offset) {
+  if (!node?.isConnected) return;
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  const clamped = Math.max(0, Math.min(offset, node.nodeType === Node.TEXT_NODE ? node.textContent.length : node.childNodes.length));
+  range.setStart(node, clamped);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function notifyRenderedChange(rendered) {
+  rendered.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+/** 光标两边插一对括号，光标落在中间。 */
+function insertEmptyPair(rendered, open, close) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount) return false;
+  const range = selection.getRangeAt(0);
+  range.deleteContents();
+  const openNode = document.createTextNode(open);
+  const closeNode = document.createTextNode(close);
+  range.insertNode(closeNode);
+  range.insertNode(openNode);
+  placeCaret(openNode, open.length);
+  notifyRenderedChange(rendered);
+  return true;
+}
+
+/** 有选区时用括号包起来，包完仍然选中原来的内容。 */
+function wrapSelectionWithPair(rendered, open, close) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount) return false;
+  const range = selection.getRangeAt(0);
+  if (range.collapsed) return false;
+  const inner = range.extractContents();
+  const openNode = document.createTextNode(open);
+  const closeNode = document.createTextNode(close);
+  range.insertNode(closeNode);
+  range.insertNode(inner);
+  range.insertNode(openNode);
+  const wrapped = document.createRange();
+  wrapped.setStartAfter(openNode);
+  wrapped.setEndBefore(closeNode);
+  selection.removeAllRanges();
+  selection.addRange(wrapped);
+  notifyRenderedChange(rendered);
+  return true;
+}
+
+function onRenderedBlockBeforeInput(event) {
+  if (event.isComposing || compositionController.isActive() || isReadOnlyMode()) return;
+  if (!autoPairEnabled()) return;
+  if (event.inputType !== 'insertText' || !event.data || event.data.length !== 1) return;
+  const rendered = event.target.closest?.('.block-rendered');
+  if (!rendered) return;
+  const typed = event.data;
+  const after = charAfterCaret(rendered);
+
+  // 闭符：右边已经有一个就跳过去，不重复插
+  if (shouldSkipOver({ typed, after })) {
+    event.preventDefault();
+    window.getSelection()?.modify('move', 'forward', 'character');
+    return;
+  }
+
+  const selection = window.getSelection();
+  const wrapping = Boolean(selection && !selection.isCollapsed);
+  if (!wrapping) {
+    if (!shouldPair({ typed, before: charBeforeCaret(rendered), after })) return;
+  } else if (!pairFor(typed)) {
+    return;
+  }
+
+  event.preventDefault();
+  const close = pairFor(typed);
+  if (!wrapping) insertEmptyPair(rendered, typed, close);
+  else wrapSelectionWithPair(rendered, typed, close);
+}
+
+/**
+ * 输入法上屏后的补全：中文引号、全角括号是 IME 直接塞进 DOM 的，
+ * 不走 beforeinput，只能在 compositionend 之后补。
+ */
+function pairAfterComposition(rendered) {
+  if (!rendered || !autoPairEnabled() || isReadOnlyMode()) return;
+  const typed = charBeforeCaret(rendered);
+  if (!pairFor(typed)) return;
+  if (!shouldPair({ typed, before: '', after: charAfterCaret(rendered) })) return;
+  // 让浏览器自己插，光标位置、撤销栈都跟着走
+  document.execCommand('insertText', false, pairFor(typed));
 }
 
 /** 光标所在 <li> 的文字长度（同一把尺子，去掉零宽字符）。 */
@@ -1527,6 +1714,16 @@ function handleRenderedBlockKeydown(event) {
     redoEditor();
     return;
   }
+  // Cmd+A 两档：先全选当前块，已经是整块了再放大到整篇
+  if (isCommand && key === 'a' && !event.shiftKey && !event.altKey && !isReadOnlyMode()) {
+    const rendered = event.target.closest?.('.block-rendered');
+    if (rendered) {
+      event.preventDefault();
+      if (!selectionCoversBlock(rendered)) selectRenderedText(rendered);
+      else if (selectionBlockSpan() || !selectWholeDocument()) selectRenderedText(rendered);
+      return;
+    }
+  }
   // 跨块选区上按删除：浏览器只会删当前 contenteditable 里那一段，
   // 中间的块原样留着。这里整段按块算，一次事务改完。
   if (!isCommand && !event.altKey
@@ -1550,6 +1747,15 @@ function handleRenderedBlockKeydown(event) {
     }
     void splitRenderedBlock(block);
     return;
+  }
+  if (event.key === 'Tab' && !isCommand && !event.altKey && !event.shiftKey && autoPairEnabled()) {
+    // 右边紧跟着闭符：Tab 跳过它，而不是把焦点丢给下一个控件
+    const rendered = event.target.closest?.('.block-rendered');
+    if (rendered && !event.target.closest('li') && AUTO_CLOSERS.has(charAfterCaret(rendered))) {
+      event.preventDefault();
+      window.getSelection()?.modify('move', 'forward', 'character');
+      return;
+    }
   }
   if (event.key === 'Tab' && !isCommand && !event.altKey) {
     const block = event.target.closest('.block');
@@ -1582,6 +1788,26 @@ function handleRenderedBlockKeydown(event) {
   if (runRenderedStructureShortcut(event)) {
     event.preventDefault();
     return;
+  }
+  if (event.key === 'Backspace' && autoPairEnabled() && !event.isComposing) {
+    // 光标卡在一对空括号中间：一次删掉整对，别留半拉
+    const renderedEl = event.target.closest?.('.block-rendered');
+    if (renderedEl
+      && shouldDeletePair({ before: charBeforeCaret(renderedEl), after: charAfterCaret(renderedEl) })) {
+      event.preventDefault();
+      const selection = window.getSelection();
+      // extend 只动 focus、锚点原地不动，所以先把光标挪到开符前，再往右扩两格
+      selection.modify('move', 'backward', 'character');
+      selection.modify('extend', 'forward', 'character');
+      selection.modify('extend', 'forward', 'character');
+      const range = selection.getRangeAt(0);
+      range.deleteContents();
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      notifyRenderedChange(renderedEl);
+      return;
+    }
   }
   if (event.key === 'Backspace') {
     const rendered = event.target;
@@ -2760,6 +2986,7 @@ function exportDropdownHtml(id, extraClass = '') {
     <div class="export-dropdown ${extraClass} hidden" id="${id}">
       <button class="export-item" data-format="png"><svg data-lucide="image" width="14" height="14" stroke="currentColor" fill="none" stroke-width="1.5"></svg><span>${t('main.export.png')}</span></button>
       <button class="export-item" data-format="pdf"><svg data-lucide="file-text" width="14" height="14" stroke="currentColor" fill="none" stroke-width="1.5"></svg><span>${t('main.export.pdf')}</span></button>
+      <button class="export-item" data-format="html"><svg data-lucide="code" width="14" height="14" stroke="currentColor" fill="none" stroke-width="1.5"></svg><span>${t('main.export.html')}</span></button>
       <button class="export-item" data-format="docx"><svg data-lucide="file-type" width="14" height="14" stroke="currentColor" fill="none" stroke-width="1.5"></svg><span>${t('main.export.docx')}</span></button>
       <button class="export-item" data-format="txt"><svg data-lucide="align-left" width="14" height="14" stroke="currentColor" fill="none" stroke-width="1.5"></svg><span>${t('main.export.txt')}</span></button>
     </div>
@@ -3870,6 +4097,97 @@ function scheduleTypewriterCenter() {
   });
 }
 
+/* ============================================================
+   结构化预览（JSON / YAML）
+   阅读态把 ` ```json ` / ` ```yaml ` 块画成可折叠的树；正在编辑的块不换，
+   否则光标会落进树的标签里。原文一直在 Markdown 里，块一激活就退回代码。
+   ============================================================ */
+
+function structuredValueText(value, type) {
+  if (type === 'null') return 'null';
+  if (type === 'string') return value === '' ? '""' : String(value);
+  return String(value);
+}
+
+function buildStructuredNode(key, value, depth) {
+  const row = document.createElement('li');
+  row.className = 'structured-row';
+  row.style.setProperty('--depth', String(depth));
+  const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+
+  if (type !== 'object' && type !== 'array') {
+    const keyEl = document.createElement('span');
+    keyEl.className = 'structured-key';
+    keyEl.textContent = key;
+    const valueEl = document.createElement('span');
+    valueEl.className = `structured-value is-${type}`;
+    valueEl.textContent = structuredValueText(value, type);
+    row.append(keyEl, valueEl);
+    return row;
+  }
+
+  const entries = type === 'array'
+    ? value.map((item, index) => [String(index), item])
+    : Object.entries(value);
+  const details = document.createElement('details');
+  details.className = 'structured-branch';
+  details.open = depth < 2;
+  const summary = document.createElement('summary');
+  const keyEl = document.createElement('span');
+  keyEl.className = 'structured-key';
+  keyEl.textContent = key;
+  const meta = document.createElement('span');
+  meta.className = 'structured-meta';
+  meta.textContent = type === 'array' ? `[${entries.length}]` : `{${entries.length}}`;
+  summary.append(keyEl, meta);
+  const list = document.createElement('ul');
+  list.className = 'structured-children';
+  for (const [childKey, child] of entries) list.append(buildStructuredNode(childKey, child, depth + 1));
+  details.append(summary, list);
+  row.append(details);
+  return row;
+}
+
+function renderStructuredView(node) {
+  const lang = node.dataset.lang;
+  if (lang !== 'json' && lang !== 'yaml') return;
+  if (node.closest('.block.active')) return;
+  const parsed = detectStructured(node.textContent || '');
+  if (!parsed) return;
+
+  const wrapper = document.createElement('div');
+  wrapper.className = 'structured-view';
+  wrapper.dataset.kind = parsed.kind;
+
+  const head = document.createElement('div');
+  head.className = 'structured-head';
+  head.textContent = parsed.kind === 'json' ? 'JSON' : 'YAML';
+  const list = document.createElement('ul');
+  list.className = 'structured-tree';
+  const rootType = parsed.value === null ? 'null' : Array.isArray(parsed.value) ? 'array' : typeof parsed.value;
+  if (rootType === 'object' || rootType === 'array') {
+    const entries = rootType === 'array'
+      ? parsed.value.map((item, index) => [String(index), item])
+      : Object.entries(parsed.value);
+    for (const [key, value] of entries) list.append(buildStructuredNode(key, value, 0));
+  } else {
+    list.append(buildStructuredNode('', parsed.value, 0));
+  }
+  wrapper.append(head, list);
+  node.replaceWith(wrapper);
+}
+
+function decorateStructured(root) {
+  if (!root?.querySelectorAll) return;
+  for (const node of [...root.querySelectorAll('pre.md-code[data-lang="json"], pre.md-code[data-lang="yaml"]')]) {
+    try {
+      renderStructuredView(node);
+    } catch (error) {
+      // 解析不了就照常显示源码
+    }
+  }
+}
+
 function isReadOnlyMode() {
   return Boolean(state.viewModes?.readOnly);
 }
@@ -3884,6 +4202,8 @@ function scheduleMathDecorate() {
     const root = qs('#block-editor');
     if (!root) return;
     void decorateMath(root).catch(() => {});
+    void decorateMermaid(root).catch(() => {});
+    decorateStructured(root);
   });
 }
 
@@ -3963,6 +4283,7 @@ function paletteCommands() {
     // 导出
     command('export.pdf', t('main.export.pdf'), needsDoc(() => { void handleExportWithPlugins('pdf'); }), { group: t('palette.groupExport'), keywords: ['export pdf'] }),
     command('export.png', t('main.export.png'), needsDoc(() => { void handleExportWithPlugins('png'); }), { group: t('palette.groupExport'), keywords: ['export png'] }),
+    command('export.html', t('main.export.html'), needsDoc(() => { void handleExportWithPlugins('html'); }), { group: t('palette.groupExport'), keywords: ['export html', 'web'] }),
     command('export.docx', t('main.export.docx'), needsDoc(() => { void handleExportWithPlugins('docx'); }), { group: t('palette.groupExport'), keywords: ['export word'] }),
     command('export.txt', t('main.export.txt'), needsDoc(() => { void handleExportWithPlugins('txt'); }), { group: t('palette.groupExport'), keywords: ['export text'] }),
 
@@ -5442,6 +5763,7 @@ async function printMarkdownHtml(html, fileName) {
 
   // 公式是异步画的，PDF 里也得是排版好的公式，所以先等它画完再叫打印面板。
   try { await decorateMath(host); } catch (error) { /* 公式画不出来不该拦住导出 */ }
+  try { await decorateMermaid(host); } catch (error) { /* 图画不出来就留着源码 */ }
 
   // 等一帧确保打印样式已经落到 layout 上，再叫出系统打印面板。
   await new Promise(resolve => {
@@ -5472,6 +5794,17 @@ async function printMarkdownHtml(html, fileName) {
   return true;
 }
 
+// 单文件 HTML 的正文：公式走 MathML（不依赖 KaTeX 字体），Mermaid 直接内联成 SVG。
+async function prepareStandaloneHtml(md) {
+  const host = document.createElement('div');
+  host.className = 'print-document';
+  host.innerHTML = markdownRenderer.render(md);
+  try { await decorateMath(host, { output: 'mathml' }); } catch (error) { /* 公式画不出来不该拦住导出 */ }
+  try { await decorateMermaid(host); } catch (error) { /* 图画不出来就留着源码 */ }
+  // 结构化预览是应用内的交互组件，单文件里没有对应样式，保留源码代码块更稳。
+  return host.innerHTML;
+}
+
 const exportModule = createExportModule({
   getCurrentMd,
   getExportName,
@@ -5479,6 +5812,7 @@ const exportModule = createExportModule({
   escapeHtml,
   saveExportFile: SaveExportFile,
   printHtml: printMarkdownHtml,
+  prepareExportHtml: prepareStandaloneHtml,
   alert,
 });
 const { handleExport } = exportModule;

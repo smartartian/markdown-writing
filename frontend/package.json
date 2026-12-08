@@ -25,6 +25,7 @@
     "lattice": "file:vendor/lattice",
     "lucide": "^1.25.0",
     "marked": "^18.0.6",
+    "mermaid": "^11.17.2",
     "turndown": "^7.2.4",
     "turndown-plugin-gfm": "^1.0.2"
   }
