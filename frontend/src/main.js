@@ -1264,7 +1264,13 @@ function onRenderedCompositionEnd(event) {
 
 function onRenderedBlockBlur(event) {
   const block = event.target.closest('.block');
-  if (block) void syncRenderedBlock(block);
+  if (!block) return;
+  // 块已经被粘贴拆块/撤销重做换掉：元素脱离了文档，模型里也没有这个 id。
+  // 这时回写只会把旧内容盖回新状态，还会触发整片重渲染，把刚放好的焦点顶掉。
+  if (!block.isConnected) return;
+  const blockId = block.dataset.blockId;
+  if (blockId && !state.editorSession?.document?.getBlock(blockId)) return;
+  void syncRenderedBlock(block);
 }
 
 /**
@@ -5252,6 +5258,20 @@ function applyHistoryResult(result, action = 'history') {
   updateWordCount();
   updateTitleDirty();
   scheduleAutoSave();
+  // 撤销/重做会重渲染块，焦点随旧节点一起消失，紧接着再按 Cmd+Z 就落空。
+  // 把光标放回恢复后的选区所在块。
+  restoreFocusToSelection(result.selection);
+}
+
+function restoreFocusToSelection(selection) {
+  const container = qs('#block-editor');
+  const anchorId = selection?.anchor?.blockId;
+  if (!container || !anchorId || isReadOnlyMode()) return;
+  const blocks = [...container.querySelectorAll('.block')];
+  const index = blocks.findIndex(element => element.dataset.blockId === anchorId);
+  if (index < 0) return;
+  activateBlock(index);
+  blocks[index]?.querySelector('.block-rendered')?.focus();
 }
 
 function undoEditor() {
