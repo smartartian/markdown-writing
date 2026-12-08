@@ -46,6 +46,7 @@ export {
   modelPositionToDom,
   modelSelectionToDom,
   nodeTextLength,
+  nextHeadStep,
   normalizeSelection,
   selectionDirection,
   textOffsetToInlinePosition,

@@ -24,6 +24,7 @@ import {
   createSelection,
   domSelectionToModel,
   inlinePositionToTextOffset,
+  nextHeadStep,
   textOffsetToInlinePosition,
 } from './editor-core/selection/index.js';
 import { createCompositionController } from './editor-core/composition/index.js';
@@ -74,7 +75,12 @@ import {
   renderOutlineTree,
 } from './ui/outline';
 import { expandDocumentParents } from './ui/paths.js';
-import { getEditableTextOffset, htmlToMarkdown } from './ui/wysiwyg.js';
+import {
+  getEditableTextOffset,
+  getRenderedTextLength,
+  htmlToMarkdown,
+  isLayoutWhitespaceNode,
+} from './ui/wysiwyg.js';
 
 const {
   selectDocumentDir: NativeSelectDocumentDir,
@@ -574,6 +580,180 @@ function selectionBlockSpan() {
   return { range, blocks, from, to, startBlock, endBlock };
 }
 
+/* ============================================================
+   键盘跨块扩选
+   每个块是各自独立的 contenteditable，原生 Shift+↑/↓ 走到块边界就停，
+   选区伸不出这个可编辑根。这里不抢按键：先让浏览器自己走一步，它一步都没
+   走成（说明已经顶着块边界）时，才把 head 挪到相邻块。
+   目标位置由 editor-core 的 nextHeadStep 算，落地只用 Selection.extend。
+   ============================================================ */
+
+/** rendered 里第 offset 个可见字符的 DOM 落点；零宽字符和排版空白都不算字符。 */
+function renderedPointAt(root, offset) {
+  if (!root) return null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let remaining = Math.max(0, Number(offset) || 0);
+  let fallback = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (isLayoutWhitespaceNode(node)) continue;
+    const text = node.textContent || '';
+    for (let index = 0; index < text.length; index += 1) {
+      if (text.charAt(index) === '\u200B') continue;
+      if (remaining === 0) return { node, offset: index };
+      remaining -= 1;
+    }
+    fallback = { node, offset: text.length };
+    if (remaining === 0) return fallback;
+  }
+  return fallback;
+}
+
+function blockRenderedPoint(blockEl, node, nodeOffset) {
+  const rendered = blockEl?.querySelector('.block-rendered');
+  if (!rendered) return null;
+  return {
+    rendered,
+    offset: getEditableTextOffset(rendered, node, nodeOffset),
+  };
+}
+
+/** 跨块扩选的临时状态：为了让选区能跨出编辑根，当前块会临时退出可编辑。 */
+let blockRangeSession = null;
+
+function suspendEditingForRange() {
+  if (blockRangeSession) return;
+  const active = qs('#block-editor .block.active .block-rendered[contenteditable="true"]');
+  if (!active) return;
+  blockRangeSession = { el: active, anchorModel: null, headModel: null };
+  // 只摘属性，不动内容、不重渲染：WKWebView 只要选区里有一个编辑根，
+  // 跨块 Range 就会被夹回插入点（实测 type=Caret/text=0）。
+  active.setAttribute('contenteditable', 'false');
+}
+
+/** 退出跨块扩选：块恢复可编辑；caret=true 时插入点落到选区的 head 上（和原生一致）。 */
+function endBlockRangeSelect({ caret = false } = {}) {
+  const session = blockRangeSession;
+  if (!session) return;
+  blockRangeSession = null;
+  const { el, headModel } = session;
+  if (el?.isConnected) el.setAttribute('contenteditable', 'true');
+  if (!caret) return;
+
+  const container = qs('#block-editor');
+  const blocks = [...(container?.querySelectorAll('.block') || [])];
+  const headBlock = headModel ? blocks[headModel.index] : null;
+  const rendered = headBlock?.querySelector('.block-rendered');
+  if (rendered && headBlock !== el) {
+    const index = Number(headBlock.dataset.blockIndex);
+    if (Number.isInteger(index)) activateBlock(index);
+  }
+  const target = headBlock?.querySelector('.block-rendered') || (el?.isConnected ? el : null);
+  if (!target) return;
+  if (target.getAttribute('contenteditable') !== 'true') target.setAttribute('contenteditable', 'true');
+  target.focus({ preventScroll: true });
+  const offset = headModel?.offset ?? 0;
+  setContentEditableSelection(target, offset, offset);
+}
+
+/** 把选区 head 往相邻块挪一步；按键由我们接管，返回 true 表示已处理。 */
+function nudgeCrossBlockSelection(direction) {
+  const container = qs('#block-editor');
+  const selection = window.getSelection();
+  if (!container || !selection?.rangeCount) return false;
+  const blocks = [...container.querySelectorAll('.block')];
+  if (blocks.length < 2) return false;
+
+  // 第一次按：从当前选区取 anchor/head；之后都以会话里记的为准，
+  // 免得重渲染把 DOM 选区挪走时扩选跟着乱跳。
+  let anchor = blockRangeSession?.anchorModel || null;
+  let head = blockRangeSession?.headModel || null;
+  if (!head) {
+    const headBlock = blockOfNode(selection.focusNode);
+    const headIndex = blocks.indexOf(headBlock);
+    const headPoint = headIndex >= 0
+      ? blockRenderedPoint(headBlock, selection.focusNode, selection.focusOffset)
+      : null;
+    if (!headPoint) return false;
+    const anchorBlock = blockOfNode(selection.anchorNode);
+    const anchorIndex = blocks.indexOf(anchorBlock);
+    const anchorPoint = anchorIndex >= 0
+      ? blockRenderedPoint(anchorBlock, selection.anchorNode, selection.anchorOffset)
+      : null;
+    head = { index: headIndex, offset: headPoint.offset };
+    anchor = anchorPoint ? { index: anchorIndex, offset: anchorPoint.offset } : head;
+  }
+
+  const lengths = blocks.map(block => getRenderedTextLength(block.querySelector('.block-rendered')));
+  const step = nextHeadStep({ lengths, head, anchor, direction });
+  // 到头了就吃掉按键：留着让浏览器走，插入点会在块里乱跳
+  if (!step) return true;
+
+  const anchorDom = renderedPointAt(blocks[anchor.index].querySelector('.block-rendered'), anchor.offset);
+  const headDom = renderedPointAt(blocks[step.index].querySelector('.block-rendered'), step.offset);
+  if (!anchorDom || !headDom) return false;
+
+  suspendEditingForRange();
+  if (blockRangeSession) {
+    blockRangeSession.anchorModel = anchor;
+    blockRangeSession.headModel = step;
+  }
+
+  const live = window.getSelection();
+  live.setBaseAndExtent(anchorDom.node, anchorDom.offset, headDom.node, headDom.offset);
+  blocks[step.index].scrollIntoView({ block: 'nearest' });
+  return true;
+}
+
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Fn']);
+
+// Shift+↑/↓ 在文档层接管：跨块选区期间焦点已不在块里，块自己的 keydown 收不到。
+document.addEventListener('keydown', event => {
+  if (event.isComposing || state.sourceMode) return;
+  const isArrow = event.key === 'ArrowDown' || event.key === 'ArrowUp';
+  const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+  if (plain && event.shiftKey && isArrow) {
+    const inBlock = event.target?.closest?.('.block-rendered');
+    if (!blockRangeSession && !inBlock) return;
+    if (isReadOnlyMode()) return;
+    if (nudgeCrossBlockSelection(event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault();
+    return;
+  }
+  // 只剩修饰键的 keydown（单独按下的 Shift）不能算「换个动作」，否则会话一按就散
+  const modifierOnly = MODIFIER_KEYS.has(event.key);
+  // Cmd+C / Cmd+F 这类要拿当前选区干活的快捷键也不能把选区收掉
+  if (blockRangeSession && !modifierOnly && !event.metaKey && !event.ctrlKey) {
+    endBlockRangeSelect({ caret: true });
+  }
+}, true);
+
+document.addEventListener('mousedown', () => {
+  if (blockRangeSession) endBlockRangeSelect();
+}, true);
+
+// 跨块扩选期间当前块退出了可编辑，焦点不在块里，容器上的 copy 监听收不到，
+// 原生复制又只能拿到单个根里的那段文字。这里在文档层补一次。
+document.addEventListener('copy', event => {
+  if (!blockRangeSession || event.defaultPrevented || !event.clipboardData) return;
+  const span = selectionBlockSpan();
+  if (!span) return;
+  const markdown = collectSelectionMarkdown(span);
+  if (!markdown) return;
+  event.preventDefault();
+  event.clipboardData.setData('text/plain', markdown);
+}, true);
+
+document.addEventListener('cut', event => {
+  if (!blockRangeSession || event.defaultPrevented || !event.clipboardData) return;
+  const span = selectionBlockSpan();
+  if (!span) return;
+  const markdown = collectSelectionMarkdown(span);
+  if (!markdown) return;
+  event.preventDefault();
+  event.clipboardData.setData('text/plain', markdown);
+  endBlockRangeSelect();
+  void deleteAcrossBlocks();
+}, true);
+
 /** 代码块和表格切一半就不是合法 Markdown 了，边界落在里面时整块丢。 */
 function isAtomicBlock(element) {
   return element?.dataset.blockType === 'code' || element?.dataset.blockType === 'table';
@@ -638,6 +818,19 @@ function onEditorCut(event) {
  * 跨块删除：首块留选区之前的部分，尾块留选区之后的部分，中间整块删掉，
  * 全部塞进一个事务（撤销一步就回来了）。
  */
+/** 选区起点之前那段可见文字的长度：剪切后光标要落在这里，而不是块首。 */
+function renderedPrefixLength(rendered, range) {
+  if (!rendered || !range) return 0;
+  try {
+    const probe = document.createRange();
+    probe.setStart(rendered, 0);
+    probe.setEnd(range.startContainer, range.startOffset);
+    return probe.toString().replace(/\u200B/g, '').length;
+  } catch {
+    return 0;
+  }
+}
+
 async function deleteAcrossBlocks() {
   const span = selectionBlockSpan();
   if (!span) return false;
@@ -680,7 +873,12 @@ async function deleteAcrossBlocks() {
   state.currentContent = serializeDocument(result.document);
   // 光标落点：留着前缀就回首块，只剩后缀就落到尾块
   const caretBlockId = keepFirst || !keepLast ? startId : endId;
-  state.selection = createSelection(createPosition(caretBlockId, 0), createPosition(caretBlockId, 0));
+  // 光标落在剪切点（前缀末尾）而不是块首，接着打字才对
+  const caretOffset = keepFirst ? renderedPrefixLength(startRendered, range) : 0;
+  state.selection = createSelection(
+    createPosition(caretBlockId, caretOffset),
+    createPosition(caretBlockId, caretOffset),
+  );
   session.selection = state.selection;
   syncIncrementalBlocks(result.changedBlockIds);
   updateWordCount();
@@ -2157,8 +2355,8 @@ function onBlockKeydown(e) {
     }
   }
 
-  // ArrowUp → 激活上一个块
-  if (e.key === 'ArrowUp') {
+  // ArrowUp → 激活上一个块（Shift+↑ 是扩选，不走这里）
+  if (e.key === 'ArrowUp' && !e.shiftKey) {
     const sel = window.getSelection();
     if (!sel.rangeCount) return;
     const range = sel.getRangeAt(0);
@@ -2169,8 +2367,8 @@ function onBlockKeydown(e) {
     }
   }
 
-  // ArrowDown → 激活下一个块
-  if (e.key === 'ArrowDown') {
+  // ArrowDown → 激活下一个块（Shift+↓ 是扩选，不走这里）
+  if (e.key === 'ArrowDown' && !e.shiftKey) {
     const sel = window.getSelection();
     if (!sel.rangeCount) return;
     const range = sel.getRangeAt(0);
@@ -3287,6 +3485,8 @@ function focusFindMatch(match) {
 }
 
 function setContentEditableSelection(root, start, end) {
+  // 跨块扩选期间插入点是「被接管」的：重渲染/恢复选区把光标拽回块首会让扩选原地打转
+  if (blockRangeSession) return;
   const selection = window.getSelection();
   if (!selection) return;
   const range = document.createRange();
@@ -4575,6 +4775,8 @@ function executeEditorCommand(name, args = {}) {
 
 function captureBlockSelection() {
   if (state.sourceMode) return;
+  // 跨块扩选由 DOM 选区自己驱动，模型侧回写会把 anchor 改掉（下一按就跳）
+  if (blockRangeSession) return;
   const root = qs('#block-editor');
   if (!root) return;
   const domSelection = window.getSelection();
@@ -4630,6 +4832,7 @@ function captureBlockSelection() {
 
 function restoreBlockSelection() {
   if (state.sourceMode || !state.selection) return;
+  if (blockRangeSession) return;
   const root = qs('#block-editor');
   if (!root) return;
   requestAnimationFrame(() => {

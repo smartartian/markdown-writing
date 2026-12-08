@@ -72,6 +72,7 @@ Defaults; every binding can be changed in `Settings > Shortcuts`.
 | Insert MDX component | `Cmd+Shift+M` |
 | Duplicate block | `Cmd+Shift+D` |
 | Move block up / down | `Alt+Up` / `Alt+Down` |
+| Extend selection across blocks | `Shift+Up` / `Shift+Down` |
 
 </details>
 

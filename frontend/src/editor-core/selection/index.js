@@ -11,6 +11,7 @@ export {
   normalizeSelection,
   selectionDirection,
 } from './model.js';
+export { nextHeadStep } from './block-span.js';
 export {
   applyModelSelection,
   domPositionToModel,
