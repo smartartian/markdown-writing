@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.1.1 - 2026-12-09
+
+Writing-experience release. The editor gains focus, typewriter and read-only modes, a command palette, version history, KaTeX formulas, Mermaid diagrams, structure-aware cross-block selection and paste, and an application-owned PDF export with a corrected text layer.
+
+### Added
+
+- Writing views: Focus (collapses the sidebar, dims other blocks), Typewriter (keeps the caret line at 45% of the viewport), and Read-only (drops `contenteditable`, keeps copy, select-all and find). All three persist across restarts.
+- Command palette (⌘K): 33 commands in six groups, ranked prefix > word-start > contains > group name > subsequence, with the live shortcut hints from settings.
+- Version history: every save keeps a document snapshot (30 per document, skipped when unchanged) with preview, restore, delete and clear.
+- Find and replace: whole-word and regular-expression options, with `$1`–`$9` and `$&` back-references. CJK text does not participate in word-boundary matching.
+- KaTeX formulas: inline `$…$` and block `$$…$$`, rendered only outside the active block so the TeX source stays editable.
+- Mermaid diagram blocks, YAML/JSON structured preview, and single-file HTML export.
+- Auto-pair for brackets and quotes, with Tab jumping out of an empty pair.
+- Two-stage smart select-all: ⌘A selects the current block, a second ⌘A selects the whole document.
+- Printable-font setting, documented in Settings.
+- PDF export runs inside the app: `NSPrintOperation` saves straight to the chosen path, paper is fixed to A4 (595.276 × 841.890 pt, 18 mm top/bottom, 16 mm left/right), and the ToUnicode map is repaired in place so copied Chinese no longer turns into Kangxi radicals.
+
+### Changed
+
+- One document per window instead of swapping files inside a single window.
+- Cross-block selection: `Shift+↑`/`Shift+↓` at a block edge jumps to the neighbouring block edge in one keypress; Delete, Backspace and ⌘X over a cross-block selection are committed as one transaction.
+- Multi-line paste is re-parsed into blocks before it lands (`code` and `raw` blocks keep their raw newlines), including over a cross-block selection.
+
+### Fixed
+
+- `window.print()` is a no-op inside `WKWebView`, so export produced nothing; export now goes through the host command.
+- Print styles leaked the sidebar and status bar into the PDF and clipped the body to one page.
+- Copied Chinese from the PDF came out as Kangxi radical and radical-supplement variants.
+- Block formulas never paired: `marked` splits multi-line `$$…$$` into several text nodes.
+- Focus was lost after a paste that rebuilds blocks and after undo/redo, so the next keystroke or ⌘Z went nowhere.
+
+### Docs
+
+- `docs/pdf-text-layer.md` (print pipeline, ToUnicode repair, A4 constraints) and `docs/paste-and-selection.md` (paste-as-blocks and cross-block selection rules).
+
 ## 0.1.0 - 2026-12-07
 
 Desktop shell migration release: the Wails v2 + Go host is replaced by Tauri v2 + Rust. The editor kernel and the frontend are unchanged; the data directory, SQLite schema (`schema_migrations` 1–4), and the tantivy search index are read in place, so an upgrade keeps settings, recent files, themes, plugins, the recovery snapshot, and the recycle bin.
