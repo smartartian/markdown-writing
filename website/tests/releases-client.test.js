@@ -44,7 +44,7 @@ test('empty static release manifest falls back to the GitHub API', async () => {
         ok: true,
         json: async () => [{
           tag_name: 'v1.0.0',
-          html_url: 'https://github.com/smartartian/Markdown-writing/releases/tag/v1.0.0',
+          html_url: 'https://github.com/smartartian/prime-mark/releases/tag/v1.0.0',
           assets: [],
         }],
       };

@@ -89,7 +89,7 @@ payload = {
     "platforms": {
         "darwin-aarch64": {
             "signature": signature,
-            "url": f"https://github.com/smartartian/markdown-writing/releases/download/v{version}/{asset}",
+            "url": f"https://github.com/smartartian/prime-mark/releases/download/v{version}/{asset}",
         }
     },
 }

@@ -1,31 +1,31 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://smartartian.github.io/Markdown-writing/</loc>
+    <loc>https://smartartian.github.io/prime-mark/</loc>
     <lastmod>2026-09-19</lastmod>
     <changefreq>monthly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://smartartian.github.io/Markdown-writing/docs.html</loc>
+    <loc>https://smartartian.github.io/prime-mark/docs.html</loc>
     <lastmod>2026-09-19</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://smartartian.github.io/Markdown-writing/updates.html</loc>
+    <loc>https://smartartian.github.io/prime-mark/updates.html</loc>
     <lastmod>2026-09-19</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://smartartian.github.io/Markdown-writing/install.html</loc>
+    <loc>https://smartartian.github.io/prime-mark/install.html</loc>
     <lastmod>2026-09-19</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://smartartian.github.io/Markdown-writing/download.html</loc>
+    <loc>https://smartartian.github.io/prime-mark/download.html</loc>
     <lastmod>2026-09-19</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>

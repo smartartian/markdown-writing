@@ -4,7 +4,7 @@ set -eu
 APP_NAME='Prime Mark'
 APP_BUNDLE='Prime Mark.app'
 VERSION='0.0.4'
-DMG_URL="https://github.com/smartartian/Markdown-writing/releases/download/v${VERSION}/Prime%20Mark-${VERSION}-macos-arm64.dmg"
+DMG_URL="https://github.com/smartartian/prime-mark/releases/download/v${VERSION}/Prime%20Mark-${VERSION}-macos-arm64.dmg"
 DMG_SHA256="${PRIME_MARK_DMG_SHA256:-${MD_EDITOR_DMG_SHA256:-}}"
 INSTALL_DIR="${PRIME_MARK_INSTALL_DIR:-${MD_EDITOR_INSTALL_DIR:-/Applications}}"
 KEEP_DMG="${PRIME_MARK_KEEP_DMG:-${MD_EDITOR_KEEP_DMG:-0}}"

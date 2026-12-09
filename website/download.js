@@ -34,7 +34,7 @@ function renderRelease(release) {
     notes.textContent = t('downloadPage.noReleaseBody');
     if (notesLabel) notesLabel.hidden = true;
     label.textContent = t('action.githubReleases');
-    link.href = 'https://github.com/smartartian/Markdown-writing/releases';
+    link.href = 'https://github.com/smartartian/prime-mark/releases';
     return;
   }
 
@@ -49,7 +49,7 @@ function renderRelease(release) {
   notes.textContent = localized.localizedBody || t('downloadPage.notesFallback');
   if (notesLabel) notesLabel.hidden = !localized.usesOriginalLanguage;
   label.textContent = asset ? t('downloadPage.downloadButton') : t('downloadPage.openRelease');
-  link.href = asset?.browser_download_url || release.html_url || 'https://github.com/smartartian/Markdown-writing/releases';
+  link.href = asset?.browser_download_url || release.html_url || 'https://github.com/smartartian/prime-mark/releases';
 }
 
 async function loadRelease() {

@@ -154,7 +154,7 @@ const ListRecycleBin = pluginServiceProxy('documentStore', 'listRecycleBin', Nat
 const RestoreRecycleItem = pluginServiceProxy('documentStore', 'restoreRecycleItem', NativeRestoreRecycleItem);
 const PurgeRecycleItem = pluginServiceProxy('documentStore', 'purgeRecycleItem', NativePurgeRecycleItem);
 
-const APP_REPO = 'smartartian/Markdown-writing';
+const APP_REPO = 'smartartian/prime-mark';
 
 // Tauri 版走内置 updater（读 GitHub Releases 的 latest.json，校验签名后原地升级）；
 // Wails/浏览器版仍然只比对 GitHub API 的 tag，把用户送到发布页手动下载。

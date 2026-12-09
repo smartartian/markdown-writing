@@ -41,7 +41,7 @@ npm test
 ```
 
 The canonical URLs currently target the GitHub Pages address
-`https://smartartian.github.io/Markdown-writing/`. Update the metadata,
+`https://smartartian.github.io/prime-mark/`. Update the metadata,
 `robots.txt`, and `sitemap.xml` together if a custom domain is added later.
 
 The `Deploy Website` workflow publishes the `website/` directory through

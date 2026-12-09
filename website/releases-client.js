@@ -1,4 +1,4 @@
-export const REPO = 'smartartian/Markdown-writing';
+export const REPO = 'smartartian/prime-mark';
 export const RELEASES_URL = `https://github.com/${REPO}/releases`;
 export const TARGET_PLATFORM = 'mac-arm64';
 

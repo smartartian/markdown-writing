@@ -2,7 +2,7 @@
 
 A local-first Markdown desktop writing tool for macOS Apple Silicon, built with Tauri v2, Rust, SQLite, and a vanilla JavaScript frontend. No account and no sync service: your documents stay as plain `.md` files in the folder you choose.
 
-**Current release: `0.1.0`** · [Download](https://github.com/smartartian/markdown-writing/releases/latest) · [Changelog](CHANGELOG.md)
+**Current release: `0.1.1`** · [Download](https://github.com/smartartian/prime-mark/releases/latest) · [Changelog](CHANGELOG.md)
 
 ## Features
 
