@@ -48,10 +48,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            core
       - run: npm ci
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      # tauri.conf.json 把 sidecar 声明为 externalBin，tauri-build 在构建脚本阶段
+      # 就会校验 core/target/release/primemark-core 是否存在，缺了直接 exit 101。
+      - name: Build sidecar
+        run: cargo build --release --manifest-path core/Cargo.toml
       - name: Cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml
